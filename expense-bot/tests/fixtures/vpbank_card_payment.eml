@@ -1,0 +1,22 @@
+From: VPBank Internet Banking <customercare@care.vpb.com.vn>
+To: sample.user@example.com
+Subject: =?utf-8?q?VPBank_xin_thong_bao_bien_dong_so_du_The_tin_dung_cua_Quy_khach?=
+ =?utf-8?q?=E2=80=93_VPBank_would_like_to_inform_your_creditcard=E2=80=99s_balance_change?=
+Date: Sun, 20 Dec 2026 09:00:05 +0700
+Message-ID: <fixture-repayment-004@care.vpb.com.vn>
+MIME-Version: 1.0
+Content-Type: text/html; charset="utf-8"
+
+<html><body>
+<p>Kính chào Quý Khách / Dear Mr/Ms.NGUYEN VAN A</p>
+<table>
+  <tr><td><h5><b>+ 5,000,000 VND</b></h5><p>Số tiền thay đổi / <span><em>Changed Amount</em></span></p></td></tr>
+  <tr><td><h5><b>THANH TOAN DU NO THE TIN DUNG</b></h5><p>Nội dung / <span><em>Transaction Content</em></span></p></td></tr>
+  <tr><td><h5><b>20/12/2026 09:00:01</b></h5><p>Thời gian&nbsp;/<span><em>Time</em></span></p></td></tr>
+</table>
+<table>
+  <tr><td><h5><b>30,000,000 VND</b></h5><p>Hạn mức còn lại / <span><em>Available Limit</em></span></p></td></tr>
+  <tr><td><h5><b>JCB *9999</b></h5><p>Thẻ /<span><em> Card</em></span></p></td></tr>
+  <tr><td><h5><b>444455556666</b></h5><p>Mã giao dịch / <span><em>Transaction Code</em></span></p></td></tr>
+</table>
+</body></html>

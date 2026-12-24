@@ -1,0 +1,106 @@
+# VPBank Expense Telegram Bot (`expense-bot`)
+
+Bot Telegram theo dõi & báo cáo chi tiêu thẻ tín dụng **VPBank** tự động từ **Gmail** (IMAP read-only + IDLE push), sử dụng kiến trúc **Hybrid Parser** (Tier 1 Regex chính xác 100% cho email VPBank + Tier 2 **Gemini API** cho merchant mới/email lạ có che PII trước khi gửi).
+
+## Tính năng chính
+
+- **Báo tức thì (3–10 giây)** qua Gmail **IMAP IDLE** (tự làm mới mỗi 15 phút + fallback polling mỗi 5 phút).
+- **Không đụng vào trạng thái đã đọc**: luôn mở nhãn ở chế độ `readonly=True` và dùng `BODY.PEEK[]`.
+- **Chống spam khi bật/tắt máy local**: giao dịch cũ hơn `REALTIME_ALERT_MAX_AGE_MINUTES` (mặc định 30 phút) hoặc đợt đồng bộ đầu tiên sẽ gộp thành **1 tin nhắn tổng hợp duy nhất**.
+- **Tổng kết cuối ngày** (mặc định `21:30`, múi giờ `Asia/Ho_Chi_Minh`) + theo dõi **Kỳ sao kê thẻ tín dụng** (`/cycle`).
+- **Tương tác & Tự học**: mỗi tin nhắn báo tức thì có nút `✏️ Đổi danh mục`, `🚫 Bỏ qua / Trả nợ`, `📝 Ghi chú`. Đổi danh mục 1 lần → bot tự lưu quy tắc (`source='user'`) và không bị LLM ghi đè.
+- **Bảo vệ quyền riêng tư**: tự động che tên chủ thẻ, hạn mức còn lại, mã giao dịch, số thẻ đầy đủ, email và số điện thoại trước khi gọi Gemini fallback.
+- **Lưu trữ nhẹ**: 1 file SQLite duy nhất (`data/expenses.db`, WAL mode) — dễ sao lưu và mang sang **Raspberry Pi 4** sau này.
+
+---
+
+## Hướng dẫn thiết lập nhanh (5 bước)
+
+### Bước 1: Tạo Gmail Filter & Label riêng
+1. Mở Gmail → biểu tượng tìm kiếm nâng cao → ô **From** nhập:
+   ```text
+   vpb.com.vn OR vpbank.com.vn
+   ```
+2. Nhấn **Create filter** → chọn **Apply the label** → tạo nhãn mới tên **`VPBank-Expense`**.
+3. (Tùy chọn) Tích thêm **Also apply filter to matching conversations** để gom các email cũ.
+
+### Bước 2: Tạo Gmail App Password
+1. Bật **Xác minh 2 bước (2-Step Verification)** trong Google Account → Bảo mật.
+2. Tìm mục **Mật khẩu ứng dụng (App passwords)** → tạo mật khẩu mới (vd: `ExpenseBot`) → copy chuỗi 16 ký tự (bot tự bỏ khoảng trắng nếu bạn dán nguyên chuỗi).
+3. Trong Gmail → **Settings → Forwarding and POP/IMAP** → đảm bảo **IMAP** đang bật.
+
+### Bước 3: Tạo Telegram Bot & lấy User ID
+1. Nhắn tin với **`@BotFather`** → `/newbot` → lấy `TELEGRAM_BOT_TOKEN`.
+2. Nhắn tin với **`@userinfobot`** → lấy số `Id` làm `TELEGRAM_ALLOWED_USER_ID` (bot chỉ phản hồi duy nhất ID này).
+
+### Bước 4: Lấy Gemini API Key (Tier 2 Hybrid)
+1. Truy cập Google AI Studio → tạo API Key → điền vào `GEMINI_API_KEY`.
+2. (Nếu để trống `GEMINI_API_KEY` hoặc đặt `LLM_ENABLED=false`, bot vẫn chạy ổn định ở chế độ Regex thuần.)
+
+### Bước 5: Cài đặt & chạy local
+
+Yêu cầu **Python 3.12+** và [`uv`](https://docs.astral.sh/uv/) (hoặc `pip`).
+
+```bash
+cd expense-bot
+uv sync --dev
+cp .env.example .env
+# Điền token, email, App Password, Gemini key vào .env
+```
+
+Kiểm tra nhanh với 1 file `.eml` tải từ Gmail (không ghi DB):
+
+```bash
+uv run expense-bot parse-eml duong_dan_toi_file.eml
+# Hoặc thử kèm Gemini cho merchant chưa có trong danh mục mặc định:
+uv run expense-bot parse-eml duong_dan_toi_file.eml --use-llm
+```
+
+Đồng bộ thử 1 lần vào SQLite:
+
+```bash
+uv run expense-bot sync-once
+```
+
+Chạy bot chính thức:
+
+```bash
+uv run expense-bot
+```
+
+---
+
+## Các lệnh Telegram
+
+| Lệnh | Chức năng |
+| :--- | :--- |
+| `/today` | Xem báo cáo chi tiêu hôm nay |
+| `/cycle` | Xem báo cáo theo kỳ sao kê thẻ tín dụng |
+| `/month` | Xem báo cáo tháng dương lịch hiện tại |
+| `/add <số tiền> <mô tả>` | Nhập tay tiền mặt (vd: `/add 45k ca phe sang`, `/add 1.5tr sua xe`) |
+| `/budget [số tiền]` | Xem hoặc đặt hạn mức kỳ sao kê (vd: `/budget 15tr`) |
+| `/setcycle [1-28]` | Xem hoặc đặt ngày chốt sao kê hằng tháng (vd: `/setcycle 20`) |
+| `/sync` | Quét Gmail ngay lập tức |
+| `/failed` | Xem danh sách email lỗi chưa parse được |
+| `/export` | Xuất file CSV (UTF-8 BOM, mở thẳng bằng Excel) của kỳ sao kê hiện tại |
+| `/status` | Xem trạng thái kết nối IMAP IDLE, lần sync cuối, số giao dịch & quy tắc đã học |
+| `/cancel` | Hủy thao tác đang nhập ghi chú |
+
+---
+
+## Kiểm thử & Lint
+
+```bash
+uv run pytest -v
+uv run ruff check src tests
+```
+
+---
+
+## Chuyển sang Raspberry Pi 4 sau này
+
+Chỉ cần clone repo lên Pi 4, cài Python 3.12 / `uv`, sau đó copy 2 thứ:
+1. File `.env`
+2. File `data/expenses.db` (tùy chọn, để giữ toàn bộ lịch sử và quy tắc đã học)
+
+Rồi chạy `uv run expense-bot` (hoặc đóng gói Docker / `systemd` khi bạn sẵn sàng).

@@ -1,0 +1,106 @@
+"""Application settings loaded from environment / .env file."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime configuration for expense-bot."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    telegram_bot_token: str = ""
+    telegram_allowed_user_id: int = 0
+
+    gmail_email: str = ""
+    gmail_app_password: str = ""
+    imap_host: str = "imap.gmail.com"
+    imap_port: int = 993
+    imap_folder: str = "VPBank-Expense"
+    imap_idle_renew_seconds: int = 900
+    imap_poll_fallback_seconds: int = 300
+    imap_initial_lookback_days: int = 7
+
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    llm_enabled: bool = True
+
+    timezone: str = "Asia/Ho_Chi_Minh"
+    daily_report_time: str = "21:30"
+    send_zero_spend_report: bool = True
+    realtime_alert_max_age_minutes: int = 30
+    default_statement_day: int = 20
+    default_monthly_budget_vnd: int = 15_000_000
+
+    database_path: Path = Path("data/expenses.db")
+    log_level: str = "INFO"
+
+    @field_validator("default_statement_day")
+    @classmethod
+    def _clamp_statement_day(cls, value: int) -> int:
+        return max(1, min(28, value))
+
+    @field_validator("gmail_app_password")
+    @classmethod
+    def _strip_app_password_spaces(cls, value: str) -> str:
+        # Google displays 16-char App Passwords in groups of 4 separated by spaces.
+        return value.replace(" ", "").strip()
+
+    @field_validator("default_monthly_budget_vnd")
+    @classmethod
+    def _non_negative_budget(cls, value: int) -> int:
+        return max(0, value)
+
+    def parse_daily_report_time(self) -> tuple[int, int]:
+        """Parse DAILY_REPORT_TIME ('HH:MM') into (hour, minute)."""
+        parts = self.daily_report_time.strip().split(":")
+        if len(parts) != 2:
+            raise ValueError(
+                f"DAILY_REPORT_TIME không hợp lệ: {self.daily_report_time!r} (đúng dạng HH:MM)"
+            )
+        try:
+            hour, minute = int(parts[0]), int(parts[1])
+        except ValueError as exc:
+            raise ValueError(
+                f"DAILY_REPORT_TIME không hợp lệ: {self.daily_report_time!r}"
+            ) from exc
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ValueError(
+                f"DAILY_REPORT_TIME ngoài phạm vi 00:00-23:59: {self.daily_report_time!r}"
+            )
+        return hour, minute
+
+    def validate_for_imap(self) -> None:
+        """Ensure Gmail IMAP credentials are present."""
+        missing: list[str] = []
+        if not self.gmail_email.strip():
+            missing.append("GMAIL_EMAIL")
+        if not self.gmail_app_password.strip():
+            missing.append("GMAIL_APP_PASSWORD")
+        if missing:
+            raise ValueError("Thiếu biến môi trường cho Gmail IMAP: " + ", ".join(missing))
+
+    def validate_for_bot(self) -> None:
+        """Ensure all required variables for running the Telegram bot are configured."""
+        missing: list[str] = []
+        if not self.telegram_bot_token.strip():
+            missing.append("TELEGRAM_BOT_TOKEN")
+        if self.telegram_allowed_user_id <= 0:
+            missing.append("TELEGRAM_ALLOWED_USER_ID")
+        if not self.gmail_email.strip():
+            missing.append("GMAIL_EMAIL")
+        if not self.gmail_app_password.strip():
+            missing.append("GMAIL_APP_PASSWORD")
+        if missing:
+            raise ValueError(
+                "Thiếu biến môi trường bắt buộc trong .env: " + ", ".join(missing)
+            )
+        self.parse_daily_report_time()

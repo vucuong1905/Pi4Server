@@ -1,0 +1,30 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+*.egg-info/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Local runtime data & email samples
+data/
+*.db
+*.db-wal
+*.db-shm
+*.eml
+!**/tests/fixtures/*.eml
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
