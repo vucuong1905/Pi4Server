@@ -166,3 +166,45 @@ async def test_hybrid_pipeline_rule_caching_and_pii_masking(tmp_path: Path) -> N
         assert summary.net_spend == 310500
     finally:
         await db.close()
+
+
+async def test_gemini_client_retries_transient_errors(monkeypatch) -> None:
+    from expense_bot.parser.llm_client import GeminiLLMClient
+
+    client = GeminiLLMClient(api_key="fake-key", retry_delays=(0.0, 0.0))
+
+    attempts = 0
+
+    def fake_503_then_ok(prompt: str, schema: type) -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("503 UNAVAILABLE. high demand")
+        return MerchantClassification(
+            merchant_clean="Highlands Coffee",
+            category="an_uong",
+            pattern_key="HIGHLANDS",
+        ).model_dump_json()
+
+    monkeypatch.setattr(client, "_generate_json_sync", fake_503_then_ok)
+    result = await client.categorize_merchant(
+        merchant_raw="HIGHLANDS COFFEE",
+        amount_vnd=55000,
+        original_currency="VND",
+        tx_type="purchase",
+    )
+    assert result is not None
+    assert result.category == "an_uong"
+    assert attempts == 2
+
+    attempts_400 = 0
+
+    def fake_400(prompt: str, schema: type) -> str:
+        nonlocal attempts_400
+        attempts_400 += 1
+        raise RuntimeError("400 INVALID_ARGUMENT")
+
+    monkeypatch.setattr(client, "_generate_json_sync", fake_400)
+    res_400 = await client.parse_email_fallback(subject="Test", masked_text="body")
+    assert res_400 is None
+    assert attempts_400 == 1

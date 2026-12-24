@@ -38,6 +38,9 @@ class LLMClient(Protocol):
     ) -> LLMEmailExtraction | None: ...
 
 
+_TRANSIENT_ERROR_MARKERS = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED")
+
+
 class GeminiLLMClient:
     """Google GenAI SDK wrapper using flat Pydantic response schemas."""
 
@@ -46,10 +49,12 @@ class GeminiLLMClient:
         api_key: str,
         model: str = "gemini-3.5-flash-lite",
         timeout: float = 25.0,
+        retry_delays: tuple[float, ...] = (2.0, 5.0),
     ) -> None:
         self._client = genai.Client(api_key=api_key)
         self._model = model
         self._timeout = timeout
+        self._retry_delays = retry_delays
 
     def _generate_json_sync(self, prompt: str, schema: type) -> str:
         response = self._client.models.generate_content(
@@ -62,6 +67,33 @@ class GeminiLLMClient:
             ),
         )
         return response.text or ""
+
+    async def _generate_json_with_retry(self, prompt: str, schema: type, op_name: str) -> str | None:
+        total_attempts = 1 + len(self._retry_delays)
+        for attempt in range(total_attempts):
+            try:
+                return await asyncio.wait_for(
+                    asyncio.to_thread(self._generate_json_sync, prompt, schema),
+                    timeout=self._timeout,
+                )
+            except Exception as exc:
+                err_text = str(exc)
+                is_transient = any(marker in err_text for marker in _TRANSIENT_ERROR_MARKERS)
+                if is_transient and attempt < len(self._retry_delays):
+                    delay = self._retry_delays[attempt]
+                    logger.warning(
+                        "Gemini %s transient error (attempt %d/%d), retrying in %.1fs: %s",
+                        op_name,
+                        attempt + 1,
+                        total_attempts,
+                        delay,
+                        exc,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                logger.warning("Gemini %s failed: %s", op_name, exc)
+                return None
+        return None
 
     async def categorize_merchant(
         self,
@@ -81,14 +113,15 @@ class GeminiLLMClient:
             "Hãy trả về tên merchant sạch dễ đọc, chọn đúng 1 category key ở trên, "
             "và gợi ý pattern_key (chuỗi con VIẾT HOA có mặt trong merchant_raw để nhận diện lại)."
         )
+        raw_json = await self._generate_json_with_retry(
+            prompt, MerchantClassification, "categorize_merchant"
+        )
+        if raw_json is None:
+            return None
         try:
-            raw_json = await asyncio.wait_for(
-                asyncio.to_thread(self._generate_json_sync, prompt, MerchantClassification),
-                timeout=self._timeout,
-            )
             result = MerchantClassification.model_validate_json(raw_json)
         except Exception as exc:
-            logger.warning("Gemini categorize_merchant failed: %s", exc)
+            logger.warning("Gemini categorize_merchant invalid JSON: %s", exc)
             return None
 
         if result.category not in VALID_CATEGORY_KEYS:
@@ -111,14 +144,15 @@ class GeminiLLMClient:
             "Nếu đây KHÔNG phải giao dịch thẻ/biến động số dư thực tế (ví dụ OTP, quảng cáo, sao kê), "
             "trả về is_transaction=false."
         )
+        raw_json = await self._generate_json_with_retry(
+            prompt, LLMEmailExtraction, "parse_email_fallback"
+        )
+        if raw_json is None:
+            return None
         try:
-            raw_json = await asyncio.wait_for(
-                asyncio.to_thread(self._generate_json_sync, prompt, LLMEmailExtraction),
-                timeout=self._timeout,
-            )
             result = LLMEmailExtraction.model_validate_json(raw_json)
         except Exception as exc:
-            logger.warning("Gemini parse_email_fallback failed: %s", exc)
+            logger.warning("Gemini parse_email_fallback invalid JSON: %s", exc)
             return None
 
         if result.category not in VALID_CATEGORY_KEYS:
