@@ -25,6 +25,23 @@ class ImapFetcher:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
 
+    def list_folders(self) -> list[str]:
+        """Connect read-only and return sorted IMAP folder/label names."""
+        s = self._settings
+        with IMAPClient(s.imap_host, port=s.imap_port, ssl=True, timeout=30) as client:
+            client.login(s.gmail_email, s.gmail_app_password)
+            return sorted(self._decode_folder_names(client.list_folders()))
+
+    @staticmethod
+    def _decode_folder_names(raw_folders: list[tuple[Any, Any, Any]]) -> list[str]:
+        names: list[str] = []
+        for _flags, _delim, name in raw_folders:
+            if isinstance(name, bytes):
+                names.append(name.decode("utf-8", errors="replace"))
+            else:
+                names.append(str(name))
+        return names
+
     def fetch_new_emails(
         self,
         sync_state: dict[str, Any] | None,
@@ -40,7 +57,20 @@ class ImapFetcher:
 
         with IMAPClient(s.imap_host, port=s.imap_port, ssl=True, timeout=30) as client:
             client.login(s.gmail_email, s.gmail_app_password)
-            status = client.select_folder(s.imap_folder, readonly=True)
+            try:
+                status = client.select_folder(s.imap_folder, readonly=True)
+            except Exception as exc:
+                msg = str(exc)
+                if "NONEXISTENT" in msg or "Unknown Mailbox" in msg:
+                    available = sorted(self._decode_folder_names(client.list_folders()))
+                    folder_list = ", ".join(available) if available else "(trống)"
+                    raise RuntimeError(
+                        f"Không tìm thấy nhãn Gmail '{s.imap_folder}'. "
+                        f"Các nhãn/thư mục hiện có: {folder_list}. "
+                        "Hãy kiểm tra lại IMAP_FOLDER trong .env (đúng chữ hoa/thường), "
+                        "chạy `uv run expense-bot list-folders`, hoặc đặt IMAP_FOLDER=INBOX để test tạm."
+                    ) from exc
+                raise
             uidvalidity = int(status.get(b"UIDVALIDITY", 0))
             uidnext = int(status.get(b"UIDNEXT", 1))
 

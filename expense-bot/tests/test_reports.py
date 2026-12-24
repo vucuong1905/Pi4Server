@@ -156,3 +156,50 @@ def test_application_job_queue_daily_timezone(tmp_path: Path) -> None:
     assert len(poll_jobs) == 1
     trigger = daily_jobs[0].job.trigger
     assert str(trigger.timezone) == str(ZoneInfo("Asia/Ho_Chi_Minh"))
+
+
+def test_normalized_telegram_base_url() -> None:
+    assert Settings(telegram_api_base_url="").normalized_telegram_base_url() is None
+    assert (
+        Settings(telegram_api_base_url="https://x.workers.dev").normalized_telegram_base_url()
+        == "https://x.workers.dev/bot"
+    )
+    assert (
+        Settings(telegram_api_base_url="https://x.workers.dev/").normalized_telegram_base_url()
+        == "https://x.workers.dev/bot"
+    )
+    assert (
+        Settings(telegram_api_base_url="https://x.workers.dev/bot/").normalized_telegram_base_url()
+        == "https://x.workers.dev/bot"
+    )
+
+
+def test_build_application_with_base_url_and_proxies(tmp_path: Path) -> None:
+    base_kwargs = {
+        "telegram_bot_token": "123456:TESTTOKEN",
+        "telegram_allowed_user_id": 987654321,
+        "gmail_email": "test@example.com",
+        "gmail_app_password": "abcd efgh ijkl mnop",
+        "database_path": tmp_path / "bot.db",
+    }
+
+    s_base = Settings(**base_kwargs, telegram_api_base_url="https://x.workers.dev")
+    app_base, _ = build_application(
+        s_base,
+        Database(s_base.database_path),
+        None,
+        None,
+        start_idle_watcher=False,
+    )
+    assert app_base.bot.base_url == "https://x.workers.dev/bot123456:TESTTOKEN"
+
+    for proxy_url in ("http://127.0.0.1:7890", "socks5://127.0.0.1:1080"):
+        s_proxy = Settings(**base_kwargs, telegram_proxy_url=proxy_url)
+        app_proxy, _ = build_application(
+            s_proxy,
+            Database(s_proxy.database_path),
+            None,
+            None,
+            start_idle_watcher=False,
+        )
+        assert app_proxy.bot is not None

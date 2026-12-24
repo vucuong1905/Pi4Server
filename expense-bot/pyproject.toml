@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "python-telegram-bot[job-queue]>=21.6",
+    "httpx[socks]>=0.27",
     "imapclient>=3.0.1",
     "beautifulsoup4>=4.12",
     "aiosqlite>=0.20",

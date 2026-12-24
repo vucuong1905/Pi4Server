@@ -97,6 +97,44 @@ uv run ruff check src tests
 
 ---
 
+## Xử lý lỗi thường gặp
+
+### 1. `select failed: [NONEXISTENT] Unknown Mailbox: VPBank-Expense`
+- Gmail đã đăng nhập thành công, nhưng nhãn trong `IMAP_FOLDER` chưa tồn tại hoặc khác chữ hoa/thường (hoặc chưa bật **Hiển thị trong IMAP / Show in IMAP**).
+- Liệt kê toàn bộ nhãn Gmail thực tế mà bot nhìn thấy:
+  ```bash
+  uv run expense-bot list-folders
+  ```
+- Sửa `IMAP_FOLDER` trong `.env` khớp đúng tên nhãn (hoặc tạm đặt `IMAP_FOLDER=INBOX` để test).
+
+### 2. `telegram.error.TimedOut` / `httpcore.ConnectTimeout` tại Việt Nam
+Một số nhà mạng chặn kết nối TLS trực tiếp tới `api.telegram.org`. Bạn có thể chọn 1 trong 3 cách:
+
+- **Cách A — Bật Cloudflare WARP / VPN** trên máy chạy bot (không cần sửa `.env`).
+- **Cách B — Đi qua HTTP / SOCKS5 proxy**:
+  ```env
+  TELEGRAM_PROXY_URL=http://127.0.0.1:7890
+  # hoặc SOCKS5:
+  # TELEGRAM_PROXY_URL=socks5://127.0.0.1:1080
+  ```
+- **Cách C — Dùng Cloudflare Worker miễn phí làm reverse proxy** (không cần bật VPN trên máy/Pi 4):
+  1. Tạo 1 Worker mới tại Cloudflare Dashboard với đoạn code sau rồi Deploy:
+     ```js
+     export default {
+       async fetch(request) {
+         const url = new URL(request.url);
+         url.hostname = "api.telegram.org";
+         return fetch(new Request(url, request));
+       },
+     };
+     ```
+  2. Điền vào `.env`:
+     ```env
+     TELEGRAM_API_BASE_URL=https://<ten-worker>.workers.dev/bot
+     ```
+
+---
+
 ## Chuyển sang Raspberry Pi 4 sau này
 
 Chỉ cần clone repo lên Pi 4, cài Python 3.12 / `uv`, sau đó copy 2 thứ:

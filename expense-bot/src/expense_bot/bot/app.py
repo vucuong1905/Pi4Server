@@ -334,13 +334,20 @@ def build_application(
             runtime.idle_watcher.stop()
         await runtime.db.close()
 
-    application = (
+    builder = (
         Application.builder()
         .token(settings.telegram_bot_token)
+        .connect_timeout(settings.telegram_connect_timeout)
+        .get_updates_connect_timeout(settings.telegram_connect_timeout)
+        .read_timeout(30.0)
         .post_init(_post_init)
         .post_shutdown(_post_shutdown)
-        .build()
     )
+    if proxy_url := settings.telegram_proxy_url.strip():
+        builder = builder.proxy(proxy_url).get_updates_proxy(proxy_url)
+    if base_url := settings.normalized_telegram_base_url():
+        builder = builder.base_url(base_url)
+    application = builder.build()
 
     runtime = BotRuntime(settings, db, repo, llm_client, application)
     application.bot_data["runtime"] = runtime
@@ -385,4 +392,4 @@ class ExpenseBotApp:
         llm_client = create_llm_client(self._settings)
         application, _ = build_application(self._settings, db, None, llm_client)
         logger.info("Starting expense-bot with Telegram long polling...")
-        application.run_polling(drop_pending_updates=False)
+        application.run_polling(drop_pending_updates=False, bootstrap_retries=3)

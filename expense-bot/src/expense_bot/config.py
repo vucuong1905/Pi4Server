@@ -19,6 +19,9 @@ class Settings(BaseSettings):
 
     telegram_bot_token: str = ""
     telegram_allowed_user_id: int = 0
+    telegram_proxy_url: str = ""
+    telegram_api_base_url: str = ""
+    telegram_connect_timeout: float = 20.0
 
     gmail_email: str = ""
     gmail_app_password: str = ""
@@ -104,3 +107,13 @@ class Settings(BaseSettings):
                 "Thiếu biến môi trường bắt buộc trong .env: " + ", ".join(missing)
             )
         self.parse_daily_report_time()
+
+    def normalized_telegram_base_url(self) -> str | None:
+        """Normalize custom Telegram Bot API base URL to end with '/bot'."""
+        raw = self.telegram_api_base_url.strip()
+        if not raw:
+            return None
+        cleaned = raw.rstrip("/")
+        if not cleaned.endswith("/bot"):
+            cleaned = f"{cleaned}/bot"
+        return cleaned

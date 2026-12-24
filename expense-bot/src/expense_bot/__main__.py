@@ -95,6 +95,15 @@ async def _cmd_sync_once(settings: Settings) -> int:
         await db.close()
 
 
+async def _cmd_list_folders(settings: Settings) -> int:
+    settings.validate_for_imap()
+    fetcher = ImapFetcher(settings)
+    folders = await asyncio.to_thread(fetcher.list_folders)
+    for name in folders:
+        print(name)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="expense-bot",
@@ -113,6 +122,7 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     sub.add_parser("sync-once", help="Quét Gmail IMAP 1 lần và lưu vào SQLite")
+    sub.add_parser("list-folders", help="Liệt kê toàn bộ nhãn/thư mục Gmail IMAP hiện có")
 
     args = parser.parse_args(argv)
     settings = Settings()
@@ -125,6 +135,8 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(asyncio.run(_cmd_parse_eml(args.path, args.use_llm, settings)))
     elif cmd == "sync-once":
         raise SystemExit(asyncio.run(_cmd_sync_once(settings)))
+    elif cmd == "list-folders":
+        raise SystemExit(asyncio.run(_cmd_list_folders(settings)))
 
 
 if __name__ == "__main__":
