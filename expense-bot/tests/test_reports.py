@@ -203,3 +203,64 @@ def test_build_application_with_base_url_and_proxies(tmp_path: Path) -> None:
             start_idle_watcher=False,
         )
         assert app_proxy.bot is not None
+
+
+def test_default_gemini_model_and_logging_redaction() -> None:
+    import logging
+
+    from expense_bot.__main__ import _configure_logging
+
+    assert Settings().gemini_model == "gemini-3.5-flash-lite"
+    _configure_logging("INFO")
+    for name in ("httpx", "httpx2", "httpcore", "httpcore2", "google_genai.models"):
+        assert logging.getLogger(name).level == logging.WARNING
+
+
+def test_imap_initial_backfill_uses_uidnext_watermark(monkeypatch) -> None:
+    from expense_bot.mail import imap_watcher
+    from expense_bot.mail.imap_watcher import ImapFetcher
+
+    class FakeIMAPClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def __enter__(self) -> FakeIMAPClient:
+            return self
+
+        def __exit__(self, *args) -> None:
+            return None
+
+        def login(self, email: str, password: str) -> None:
+            pass
+
+        def select_folder(self, folder: str, readonly: bool = False) -> dict[bytes, int]:
+            return {b"UIDVALIDITY": 42, b"UIDNEXT": 20}
+
+        def search(self, criteria: list[object]) -> list[int]:
+            # Recent emails have lower UIDs than old newly-labeled mail (e.g., UID 15..19).
+            return [2, 5, 7]
+
+        def fetch(self, uids: list[int], items: list[str]) -> dict[int, dict[bytes, bytes]]:
+            return {
+                uid: {
+                    b"BODY[]": (
+                        f"Message-ID: <m-{uid}@example.com>\r\n"
+                        "From: VPBank <customercare@care.vpb.com.vn>\r\n"
+                        "Subject: Test\r\n"
+                        "\r\nHello\r\n"
+                    ).encode()
+                }
+                for uid in uids
+            }
+
+    monkeypatch.setattr(imap_watcher, "IMAPClient", FakeIMAPClient)
+    settings = Settings(
+        gmail_email="test@example.com",
+        gmail_app_password="abcdefghijklmnop",
+        imap_folder="VPBank-expense",
+    )
+    messages, uidvalidity, new_last_uid, is_backfill = ImapFetcher(settings).fetch_new_emails(None)
+    assert len(messages) == 3
+    assert uidvalidity == 42
+    assert is_backfill is True
+    assert new_last_uid == 19

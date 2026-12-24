@@ -24,6 +24,9 @@ def _configure_logging(level: str) -> None:
         level=getattr(logging, level.upper(), logging.INFO),
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
+    # Prevent httpx INFO logs from printing full Telegram URLs containing the bot token.
+    for logger_name in ("httpx", "httpx2", "httpcore", "httpcore2", "google_genai.models"):
+        logging.getLogger(logger_name).setLevel(logging.WARNING)
 
 
 async def _cmd_parse_eml(path: Path, use_llm: bool, settings: Settings) -> int:

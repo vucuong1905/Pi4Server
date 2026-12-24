@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     imap_initial_lookback_days: int = 7
 
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     llm_enabled: bool = True
 
     timezone: str = "Asia/Ho_Chi_Minh"

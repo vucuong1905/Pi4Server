@@ -41,7 +41,12 @@ class LLMClient(Protocol):
 class GeminiLLMClient:
     """Google GenAI SDK wrapper using flat Pydantic response schemas."""
 
-    def __init__(self, api_key: str, model: str = "gemini-2.5-flash", timeout: float = 25.0) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gemini-3.5-flash-lite",
+        timeout: float = 25.0,
+    ) -> None:
         self._client = genai.Client(api_key=api_key)
         self._model = model
         self._timeout = timeout

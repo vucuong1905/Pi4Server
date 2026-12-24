@@ -85,10 +85,7 @@ class ImapFetcher:
                 raw_uids = client.search(["SINCE", since_date])
                 uids = sorted(int(u) for u in raw_uids)
                 is_backfill = True
-                if uids:
-                    new_last_uid = max(uids)
-                else:
-                    new_last_uid = max(0, uidnext - 1)
+                new_last_uid = max([0, uidnext - 1, *uids])
 
             if not uids:
                 return [], uidvalidity, new_last_uid, is_backfill
