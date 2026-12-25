@@ -25,6 +25,7 @@ from expense_bot.bot.handlers import (
     cmd_add,
     cmd_budget,
     cmd_cancel,
+    cmd_cashback,
     cmd_cycle,
     cmd_export,
     cmd_failed,
@@ -38,6 +39,7 @@ from expense_bot.bot.handlers import (
     handle_text_reply,
 )
 from expense_bot.bot.keyboards import tx_action_keyboard
+from expense_bot.cashback import calculate_cashback_summary, estimate_tx_cashback
 from expense_bot.config import Settings
 from expense_bot.db.database import Database
 from expense_bot.db.repo import ExpenseRepository, compute_billing_cycle
@@ -137,7 +139,10 @@ class BotRuntime:
         today_summary = await self.repo.get_summary_in_range(t_start, t_end)
         cycle_start, cycle_end = await self.get_current_cycle(today)
         c_start, c_end = self.date_range_iso(cycle_start, cycle_end)
+        cycle_txs = await self.repo.get_transactions_in_range(c_start, c_end)
         cycle_summary = await self.repo.get_summary_in_range(c_start, c_end)
+        cycle_cashback = calculate_cashback_summary(cycle_txs)
+        tx_cashback = estimate_tx_cashback(tx, cycle_txs)
         budget = await self.get_budget_vnd()
         return format_instant_alert(
             tx,
@@ -146,6 +151,8 @@ class BotRuntime:
             budget_vnd=budget,
             cycle_start=cycle_start,
             cycle_end=cycle_end,
+            tx_cashback=tx_cashback,
+            cycle_cashback=cycle_cashback,
         )
 
     async def build_daily_report(self, target_date: date | None = None) -> str:
@@ -153,9 +160,12 @@ class BotRuntime:
         start_iso, end_iso = self.date_range_iso(today, today)
         txs = await self.repo.get_transactions_in_range(start_iso, end_iso)
         summary = await self.repo.get_summary_in_range(start_iso, end_iso)
+        daily_cashback = calculate_cashback_summary(txs, apply_caps=False)
         cycle_start, cycle_end = await self.get_current_cycle(today)
         c_start, c_end = self.date_range_iso(cycle_start, cycle_end)
+        cycle_txs = await self.repo.get_transactions_in_range(c_start, c_end)
         cycle_summary = await self.repo.get_summary_in_range(c_start, c_end)
+        cycle_cashback = calculate_cashback_summary(cycle_txs)
         budget = await self.get_budget_vnd()
         failed = len(await self.repo.get_failed_emails(limit=50))
         report = format_period_report(
@@ -164,6 +174,8 @@ class BotRuntime:
             summary,
             failed_count=failed,
             today=today,
+            cashback=daily_cashback,
+            show_cashback_caps=False,
         )
         if budget > 0:
             pct = int(round((cycle_summary.net_spend / budget) * 100))
@@ -172,6 +184,15 @@ class BotRuntime:
                 f"\n\n📈 Kỳ sao kê {cycle_start.strftime('%d/%m')}–{cycle_end.strftime('%d/%m')}: "
                 f"<b>{format_vnd(cycle_summary.net_spend)}</b> / {format_vnd(budget)} "
                 f"({pct}%, còn {max(0, days_left)} ngày)"
+                f"\n🎁 Hoàn tiền dự kiến kỳ {cycle_start.strftime('%d/%m')}–{cycle_end.strftime('%d/%m')}: "
+                f"<b>{format_vnd(cycle_cashback.total_cashback_vnd)}</b> / "
+                f"{format_vnd(cycle_cashback.total_cap_vnd)} (/cashback)"
+            )
+        else:
+            report += (
+                f"\n\n🎁 Hoàn tiền dự kiến kỳ {cycle_start.strftime('%d/%m')}–{cycle_end.strftime('%d/%m')}: "
+                f"<b>{format_vnd(cycle_cashback.total_cashback_vnd)}</b> / "
+                f"{format_vnd(cycle_cashback.total_cap_vnd)} (/cashback)"
             )
         return report
 
@@ -356,6 +377,7 @@ def build_application(
     application.add_handler(CommandHandler("help", cmd_help))
     application.add_handler(CommandHandler("today", cmd_today))
     application.add_handler(CommandHandler("cycle", cmd_cycle))
+    application.add_handler(CommandHandler("cashback", cmd_cashback))
     application.add_handler(CommandHandler("month", cmd_month))
     application.add_handler(CommandHandler("add", cmd_add))
     application.add_handler(CommandHandler("budget", cmd_budget))

@@ -89,9 +89,14 @@ async def init_db(conn: aiosqlite.Connection) -> None:
     now_iso = datetime.now(UTC).isoformat()
     await conn.executemany(
         """
-        INSERT OR IGNORE INTO category_rules
+        INSERT INTO category_rules
             (merchant_pattern, merchant_alias, category, source, hit_count, updated_at)
         VALUES (?, ?, ?, 'default', 0, ?)
+        ON CONFLICT(merchant_pattern) DO UPDATE SET
+            merchant_alias = excluded.merchant_alias,
+            category = excluded.category,
+            updated_at = excluded.updated_at
+        WHERE category_rules.source = 'default'
         """,
         [(pattern.upper(), alias, category, now_iso) for pattern, alias, category in DEFAULT_MERCHANT_RULES],
     )

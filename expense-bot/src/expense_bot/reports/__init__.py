@@ -3,6 +3,7 @@
 from expense_bot.reports.formatter import (
     export_transactions_csv,
     format_backfill_summary,
+    format_cashback_report,
     format_instant_alert,
     format_period_report,
     format_tx_amount,
@@ -14,6 +15,7 @@ from expense_bot.reports.formatter import (
 __all__ = [
     "export_transactions_csv",
     "format_backfill_summary",
+    "format_cashback_report",
     "format_instant_alert",
     "format_period_report",
     "format_tx_amount",

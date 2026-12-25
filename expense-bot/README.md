@@ -7,7 +7,8 @@ Bot Telegram theo dõi & báo cáo chi tiêu thẻ tín dụng **VPBank** tự �
 - **Báo tức thì (3–10 giây)** qua Gmail **IMAP IDLE** (tự làm mới mỗi 15 phút + fallback polling mỗi 5 phút).
 - **Không đụng vào trạng thái đã đọc**: luôn mở nhãn ở chế độ `readonly=True` và dùng `BODY.PEEK[]`.
 - **Chống spam khi bật/tắt máy local**: giao dịch cũ hơn `REALTIME_ALERT_MAX_AGE_MINUTES` (mặc định 30 phút) hoặc đợt đồng bộ đầu tiên sẽ gộp thành **1 tin nhắn tổng hợp duy nhất**.
-- **Tổng kết cuối ngày** (mặc định `21:30`, múi giờ `Asia/Ho_Chi_Minh`) + theo dõi **Kỳ sao kê thẻ tín dụng** (`/cycle`).
+- **Tổng kết cuối ngày** (mặc định `21:30`, múi giờ `Asia/Ho_Chi_Minh`) + theo dõi **Kỳ sao kê thẻ tín dụng** (`/cycle`, mặc định chốt ngày `26` theo chu kỳ `27 → 26` của VPBank Z JCB).
+- **Ước tính hoàn tiền VPBank Z JCB (10/2026)**: tự động tính hoàn tiền **15%** cho 3 danh mục (**Ăn uống**, **Di chuyển & Đặt đồ ăn**, **Giải trí & Fitness** — trần **500.000đ/danh mục**, tổng trần **1.000.000đ/kỳ sao kê**), loại trừ tiền mặt/ví điện tử/phí/trả góp, và theo dõi ngưỡng quy đổi **500.000đ** trên VPBank NEO.
 - **Tương tác & Tự học**: mỗi tin nhắn báo tức thì có nút `✏️ Đổi danh mục`, `🚫 Bỏ qua / Trả nợ`, `📝 Ghi chú`. Đổi danh mục 1 lần → bot tự lưu quy tắc (`source='user'`) và không bị LLM ghi đè.
 - **Bảo vệ quyền riêng tư**: tự động che tên chủ thẻ, hạn mức còn lại, mã giao dịch, số thẻ đầy đủ, email và số điện thoại trước khi gọi Gemini fallback.
 - **Lưu trữ nhẹ**: 1 file SQLite duy nhất (`data/expenses.db`, WAL mode) — dễ sao lưu và mang sang **Raspberry Pi 4** sau này.
@@ -74,12 +75,13 @@ uv run expense-bot
 
 | Lệnh | Chức năng |
 | :--- | :--- |
-| `/today` | Xem báo cáo chi tiêu hôm nay |
-| `/cycle` | Xem báo cáo theo kỳ sao kê thẻ tín dụng |
+| `/today` | Xem báo cáo chi tiêu hôm nay (kèm hoàn tiền dự kiến từng danh mục) |
+| `/cycle` | Xem báo cáo theo kỳ sao kê thẻ tín dụng (kèm hoàn tiền / trần danh mục) |
+| `/cashback` | Chi tiết tiến độ hoàn tiền VPBank Z JCB theo 3 nhóm 15% & ngưỡng quy đổi 500k |
 | `/month` | Xem báo cáo tháng dương lịch hiện tại |
 | `/add <số tiền> <mô tả>` | Nhập tay tiền mặt (vd: `/add 45k ca phe sang`, `/add 1.5tr sua xe`) |
 | `/budget [số tiền]` | Xem hoặc đặt hạn mức kỳ sao kê (vd: `/budget 15tr`) |
-| `/setcycle [1-28]` | Xem hoặc đặt ngày chốt sao kê hằng tháng (vd: `/setcycle 20`) |
+| `/setcycle [1-28]` | Xem hoặc đặt ngày chốt sao kê hằng tháng (VPBank Z JCB: `/setcycle 26`) |
 | `/sync` | Quét Gmail ngay lập tức |
 | `/failed` | Xem danh sách email lỗi chưa parse được |
 | `/export` | Xuất file CSV (UTF-8 BOM, mở thẳng bằng Excel) của kỳ sao kê hiện tại |

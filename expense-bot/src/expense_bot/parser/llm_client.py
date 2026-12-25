@@ -14,7 +14,10 @@ from expense_bot.parser.models import LLMEmailExtraction, MerchantClassification
 
 logger = logging.getLogger(__name__)
 
-_CATEGORY_GUIDE = "\n".join(f"- {c.key}: {c.label}" for c in CATEGORIES)
+_CATEGORY_GUIDE = "\n".join(
+    f"- {c.key}: {c.label}" + (f" — {c.description}" if c.description else "")
+    for c in CATEGORIES
+)
 _VALID_TX_TYPES = frozenset({"purchase", "refund", "card_payment", "fee_interest"})
 
 

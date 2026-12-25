@@ -9,6 +9,11 @@ import re
 from datetime import date, datetime
 from typing import Any
 
+from expense_bot.cashback import (
+    REDEEM_MINIMUM_VND,
+    CashbackSummary,
+    TxCashbackEstimate,
+)
 from expense_bot.categories import format_category, get_category
 from expense_bot.db.repo import PeriodSummary
 
@@ -141,6 +146,8 @@ def format_instant_alert(
     budget_vnd: int,
     cycle_start: date | None = None,
     cycle_end: date | None = None,
+    tx_cashback: TxCashbackEstimate | None = None,
+    cycle_cashback: CashbackSummary | None = None,
 ) -> str:
     """Format HTML instant Telegram notification card for a single transaction."""
     tx_type = str(tx.get("tx_type") or "purchase")
@@ -167,6 +174,23 @@ def format_instant_alert(
         lines.append("<i>(Không cộng vào tổng chi tiêu để tránh đếm trùng.)</i>")
     elif tx_type == "ignored":
         lines.append("<i>(Đã loại khỏi thống kê chi tiêu.)</i>")
+
+    if tx_cashback is not None:
+        if tx_cashback.eligible and tx_cashback.amount_vnd > 0:
+            cb_line = (
+                f"🎁 Hoàn tiền dự kiến: <b>+{format_vnd(tx_cashback.amount_vnd)}</b> "
+                f"({tx_cashback.rate_pct}%)"
+            )
+        elif tx_type == "refund" and tx_cashback.eligible:
+            cb_line = f"🎁 Hoàn tiền: <i>({_esc(tx_cashback.reason)})</i>"
+        else:
+            cb_line = f"🎁 Hoàn tiền: 0đ <i>({_esc(tx_cashback.reason)})</i>"
+        if cycle_cashback is not None:
+            cb_line += (
+                f" • Kỳ này: <b>{format_vnd(cycle_cashback.total_cashback_vnd)}</b> "
+                f"/ {format_vnd(cycle_cashback.total_cap_vnd)}"
+            )
+        lines.append(cb_line)
 
     cycle_line = f"Hôm nay: <b>{format_vnd(today_net)}</b> | Kỳ sao kê: <b>{format_vnd(cycle_net)}</b>"
     if budget_vnd > 0:
@@ -229,6 +253,8 @@ def format_period_report(
     failed_count: int = 0,
     today: date | None = None,
     max_items: int = 25,
+    cashback: CashbackSummary | None = None,
+    show_cashback_caps: bool = False,
 ) -> str:
     """Format HTML summary report for daily, billing-cycle, or monthly windows."""
     lines = [
@@ -261,8 +287,30 @@ def format_period_report(
             if summary.net_spend > 0 and totals.net_vnd >= 0:
                 pct = int(round((totals.net_vnd / summary.net_spend) * 100))
                 pct_str = f" ({pct}%)"
+            cb_suffix = ""
+            if cashback is not None:
+                if cat_key in cashback.by_category:
+                    cb = cashback.by_category[cat_key]
+                    if show_cashback_caps:
+                        cap_note = (
+                            " (đạt trần)"
+                            if cb.remaining_cap_vnd == 0 and cb.capped_cashback_vnd > 0
+                            else ""
+                        )
+                        cb_suffix = (
+                            f" • 🎁 Hoàn ~<b>{format_vnd(cb.capped_cashback_vnd)}</b>"
+                            f" / {format_vnd(cb.cap_vnd)}{cap_note}"
+                        )
+                    elif cb.raw_cashback_vnd > 0:
+                        cb_suffix = f" • 🎁 Hoàn ~<b>{format_vnd(cb.raw_cashback_vnd)}</b>"
+                    elif cb.excluded_spend_vnd > 0:
+                        cb_suffix = " • 🎁 0đ (loại trừ)"
+                    else:
+                        cb_suffix = " • 🎁 0đ"
+                else:
+                    cb_suffix = " • <i>0% hoàn</i>"
             lines.append(
-                f"• {_esc(cat_info.display)}: <b>{format_vnd(totals.net_vnd)}</b>{pct_str}"
+                f"• {_esc(cat_info.display)}: <b>{format_vnd(totals.net_vnd)}</b>{pct_str}{cb_suffix}"
             )
 
     active_txs = [t for t in transactions if t.get("tx_type") != "ignored"]
@@ -292,6 +340,17 @@ def format_period_report(
         lines.append("")
         lines.append("✨ Không có giao dịch phát sinh trong kỳ này.")
 
+    if cashback is not None and show_cashback_caps:
+        lines.append("")
+        lines.append("🎁 <b>Hoàn tiền dự kiến (VPBank Z JCB):</b>")
+        lines.append(
+            f"• Tổng theo danh mục: {format_vnd(cashback.sum_category_cashback_vnd)}"
+        )
+        lines.append(
+            f"• Dự kiến nhận sau trần kỳ: <b>{format_vnd(cashback.total_cashback_vnd)}</b> "
+            f"/ {format_vnd(cashback.total_cap_vnd)} (xem /cashback)"
+        )
+
     if budget_vnd is not None and budget_vnd > 0:
         pct = int(round((summary.net_spend / budget_vnd) * 100))
         bar = progress_bar(summary.net_spend, budget_vnd)
@@ -312,6 +371,83 @@ def format_period_report(
         lines.append("")
         lines.append(f"⚠️ Có {failed_count} email chưa parse được (xem bằng /failed).")
 
+    return "\n".join(lines)
+
+
+def format_cashback_report(
+    cashback: CashbackSummary,
+    *,
+    cycle_start: date,
+    cycle_end: date,
+    today: date | None = None,
+) -> str:
+    """Format detailed VPBank Z JCB cashback progress report for a billing cycle."""
+    days_left = (cycle_end - (today or date.today())).days
+    cycle_line = f"📅 Chu kỳ: <b>{cycle_start.strftime('%d/%m')}–{cycle_end.strftime('%d/%m/%Y')}</b>"
+    if days_left >= 0:
+        cycle_line += f" (còn {days_left} ngày đến chốt sao kê)"
+
+    lines = [
+        "🎁 <b>HOÀN TIỀN VPBANK Z JCB</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        cycle_line,
+        "",
+    ]
+
+    for cat_key, cb in cashback.by_category.items():
+        cat_info = get_category(cat_key)
+        lines.append(
+            f"• <b>{_esc(cat_info.display)}</b> ({cb.rate_pct}% — tối đa {format_vnd(cb.cap_vnd)})"
+        )
+        lines.append(
+            f"  Chi tiêu hợp lệ: <b>{format_vnd(cb.eligible_spend_vnd)}</b> "
+            f"→ Hoàn: <b>{format_vnd(cb.capped_cashback_vnd)}</b> / {format_vnd(cb.cap_vnd)}"
+        )
+        if cb.remaining_cap_vnd == 0 and cb.capped_cashback_vnd > 0:
+            raw_note = (
+                f" (tính theo tỷ lệ: {format_vnd(cb.raw_cashback_vnd)})"
+                if cb.raw_cashback_vnd > cb.capped_cashback_vnd
+                else ""
+            )
+            lines.append(f"  ✅ Đạt trần danh mục!{raw_note}")
+        else:
+            lines.append(
+                f"  Còn hoàn được: {format_vnd(cb.remaining_cap_vnd)} "
+                f"(cần chi thêm ~{format_vnd(cb.remaining_spend_to_cap_vnd)})"
+            )
+        if cb.excluded_spend_vnd > 0:
+            lines.append(
+                f"  <i>Loại trừ trong nhóm: {format_vnd(cb.excluded_spend_vnd)}</i>"
+            )
+        lines.append("")
+
+    bar = progress_bar(cashback.total_cashback_vnd, cashback.total_cap_vnd)
+    lines.append(f"🧮 Tổng theo danh mục: {format_vnd(cashback.sum_category_cashback_vnd)}")
+    lines.append(
+        f"💰 Dự kiến nhận sau trần kỳ: <b>{format_vnd(cashback.total_cashback_vnd)}</b> "
+        f"/ {format_vnd(cashback.total_cap_vnd)}"
+    )
+    lines.append(f"<code>{bar}</code>")
+
+    if cashback.excluded_tx_count > 0:
+        lines.append(
+            f"🚫 Loại trừ (tiền mặt/ví/phí): {cashback.excluded_tx_count} GD "
+            f"({format_vnd(cashback.excluded_spend_vnd)})"
+        )
+
+    lines.append("")
+    if cashback.reached_redeem_min:
+        lines.append("✅ Đã đạt ngưỡng quy đổi 500.000đ trên VPBank NEO.")
+    else:
+        missing = REDEEM_MINIMUM_VND - cashback.total_cashback_vnd
+        lines.append(
+            f"⏳ Còn thiếu <b>{format_vnd(missing)}</b> để đạt ngưỡng quy đổi 500.000đ trên VPBank NEO."
+        )
+
+    lines.append(
+        "<i>Lưu ý: VPBank ghi nhận tiền hoàn chậm nhất ngày 20 tháng sau kỳ chốt sao kê. "
+        "Số liệu mang tính ước tính theo danh mục (thực tế phụ thuộc mã ngành MCC của điểm bán).</i>"
+    )
     return "\n".join(lines)
 
 

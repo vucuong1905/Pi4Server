@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     daily_report_time: str = "21:30"
     send_zero_spend_report: bool = True
     realtime_alert_max_age_minutes: int = 30
-    default_statement_day: int = 20
+    default_statement_day: int = 26
     default_monthly_budget_vnd: int = 15_000_000
 
     database_path: Path = Path("data/expenses.db")

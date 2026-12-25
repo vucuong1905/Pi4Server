@@ -16,15 +16,21 @@ from telegram.ext import ContextTypes
 
 from expense_bot.bot.auth import authorized_only
 from expense_bot.bot.keyboards import tx_action_keyboard
+from expense_bot.cashback import calculate_cashback_summary
 from expense_bot.categories import format_category
 from expense_bot.reports.formatter import (
     export_transactions_csv,
+    format_cashback_report,
     format_period_report,
     format_vnd,
     parse_vn_amount,
 )
 
 _MANUAL_CATEGORY_HINTS: tuple[tuple[str, str], ...] = (
+    ("grabfood", "di_chuyen"),
+    ("shopeefood", "di_chuyen"),
+    ("befood", "di_chuyen"),
+    ("kfc", "di_chuyen"),
     ("an uong", "an_uong"),
     ("ca phe", "an_uong"),
     ("cafe", "an_uong"),
@@ -45,6 +51,8 @@ _MANUAL_CATEGORY_HINTS: tuple[tuple[str, str], ...] = (
     ("internet", "hoa_don"),
     ("giai tri", "giai_tri"),
     ("xem phim", "giai_tri"),
+    ("gym", "giai_tri"),
+    ("fitness", "giai_tri"),
     ("suc khoe", "suc_khoe"),
     ("thuoc", "suc_khoe"),
     ("kham", "suc_khoe"),
@@ -69,12 +77,13 @@ def _help_text() -> str:
     return (
         "<b>💳 Bot Báo Cáo Chi Tiêu VPBank</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "• /today — Báo cáo chi tiêu hôm nay\n"
+        "• /today — Báo cáo chi tiêu hôm nay (kèm hoàn tiền dự kiến)\n"
         "• /cycle — Báo cáo theo kỳ sao kê thẻ tín dụng\n"
+        "• /cashback — Chi tiết hoàn tiền VPBank Z JCB theo danh mục kỳ này\n"
         "• /month — Báo cáo tháng dương lịch hiện tại\n"
         "• /add &lt;số tiền&gt; &lt;mô tả&gt; — Nhập tay tiền mặt (vd: <code>/add 45k ca phe</code>)\n"
         "• /budget [số tiền] — Xem / đặt hạn mức kỳ sao kê\n"
-        "• /setcycle [1-28] — Xem / đặt ngày chốt sao kê hằng tháng\n"
+        "• /setcycle [1-28] — Xem / đặt ngày chốt sao kê (VPBank Z JCB: 26)\n"
         "• /sync — Quét Gmail ngay lập tức\n"
         "• /failed — Xem email lỗi chưa parse được\n"
         "• /export — Xuất file CSV kỳ hiện tại\n"
@@ -115,6 +124,7 @@ async def cmd_cycle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     start_iso, end_iso = runtime.date_range_iso(start, end)
     txs = await runtime.repo.get_transactions_in_range(start_iso, end_iso)
     summary = await runtime.repo.get_summary_in_range(start_iso, end_iso)
+    cashback = calculate_cashback_summary(txs)
     budget = await runtime.get_budget_vnd()
     failed = len(await runtime.repo.get_failed_emails(limit=50))
     text = format_period_report(
@@ -125,6 +135,28 @@ async def cmd_cycle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         cycle_start=start,
         cycle_end=end,
         failed_count=failed,
+        today=today,
+        cashback=cashback,
+        show_cashback_caps=True,
+    )
+    await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+
+
+@authorized_only
+async def cmd_cashback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message:
+        return
+    runtime = context.bot_data["runtime"]
+    tz = ZoneInfo(runtime.settings.timezone)
+    today = datetime.now(tz).date()
+    start, end = await runtime.get_current_cycle(today)
+    start_iso, end_iso = runtime.date_range_iso(start, end)
+    txs = await runtime.repo.get_transactions_in_range(start_iso, end_iso)
+    cashback = calculate_cashback_summary(txs)
+    text = format_cashback_report(
+        cashback,
+        cycle_start=start,
+        cycle_end=end,
         today=today,
     )
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
@@ -143,6 +175,7 @@ async def cmd_month(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     start_iso, end_iso = runtime.date_range_iso(start, end)
     txs = await runtime.repo.get_transactions_in_range(start_iso, end_iso)
     summary = await runtime.repo.get_summary_in_range(start_iso, end_iso)
+    cashback = calculate_cashback_summary(txs)
     budget = await runtime.get_budget_vnd()
     failed = len(await runtime.repo.get_failed_emails(limit=50))
     text = format_period_report(
@@ -152,6 +185,8 @@ async def cmd_month(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         budget_vnd=budget,
         failed_count=failed,
         today=today,
+        cashback=cashback,
+        show_cashback_caps=True,
     )
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 

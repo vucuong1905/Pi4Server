@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from expense_bot.bot.app import ExpenseBotApp, create_llm_client
+from expense_bot.cashback import estimate_tx_cashback
 from expense_bot.config import Settings
 from expense_bot.db.database import Database
 from expense_bot.db.repo import ExpenseRepository
@@ -52,6 +53,7 @@ async def _cmd_parse_eml(path: Path, use_llm: bool, settings: Settings) -> int:
                 today_net=tx_dict["amount_vnd"] if tx_dict["tx_type"] == "purchase" else 0,
                 cycle_net=tx_dict["amount_vnd"] if tx_dict["tx_type"] == "purchase" else 0,
                 budget_vnd=settings.default_monthly_budget_vnd,
+                tx_cashback=estimate_tx_cashback(tx_dict),
             )
         )
     return 0 if outcome.status in ("parsed", "ignored") else 2
