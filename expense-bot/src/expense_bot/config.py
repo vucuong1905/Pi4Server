@@ -7,6 +7,8 @@ from pathlib import Path
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from expense_bot.spenders import SpenderInfo, build_spenders
+
 
 class Settings(BaseSettings):
     """Runtime configuration for expense-bot."""
@@ -19,6 +21,10 @@ class Settings(BaseSettings):
 
     telegram_bot_token: str = ""
     telegram_allowed_user_id: int = 0
+    telegram_partner_user_id: int = 0
+    telegram_report_chat_id: int = 0
+    owner_primary_name: str = "Ốc"
+    owner_partner_name: str = "Ếch"
     telegram_proxy_url: str = ""
     telegram_api_base_url: str = ""
     telegram_connect_timeout: float = 20.0
@@ -117,3 +123,26 @@ class Settings(BaseSettings):
         if not cleaned.endswith("/bot"):
             cleaned = f"{cleaned}/bot"
         return cleaned
+
+    def get_allowed_user_ids(self) -> set[int]:
+        """Return all authorized Telegram user IDs (primary + optional partner)."""
+        ids: set[int] = set()
+        if self.telegram_allowed_user_id > 0:
+            ids.add(int(self.telegram_allowed_user_id))
+        if self.telegram_partner_user_id > 0:
+            ids.add(int(self.telegram_partner_user_id))
+        return ids
+
+    def get_notification_chat_ids(self) -> list[int]:
+        """Return destination chat IDs: shared group if set, else configured user DMs."""
+        if self.telegram_report_chat_id != 0:
+            return [int(self.telegram_report_chat_id)]
+        targets: list[int] = []
+        for uid in (self.telegram_allowed_user_id, self.telegram_partner_user_id):
+            if uid > 0 and uid not in targets:
+                targets.append(int(uid))
+        return targets
+
+    def get_spenders(self) -> dict[str, SpenderInfo]:
+        """Return spender display metadata configured with nicknames."""
+        return build_spenders(self.owner_primary_name, self.owner_partner_name)

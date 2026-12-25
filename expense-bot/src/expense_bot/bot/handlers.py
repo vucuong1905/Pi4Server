@@ -25,6 +25,7 @@ from expense_bot.reports.formatter import (
     format_vnd,
     parse_vn_amount,
 )
+from expense_bot.spenders import get_spender, parse_spender_alias
 
 _MANUAL_CATEGORY_HINTS: tuple[tuple[str, str], ...] = (
     ("grabfood", "di_chuyen"),
@@ -73,14 +74,28 @@ def _guess_manual_category(desc: str) -> str:
     return "khac"
 
 
+def _parse_optional_spender(args: list[str] | None, runtime: object) -> tuple[str | None, bool]:
+    """Parse optional spender filter arg. Returns (spender_key_or_none, valid)."""
+    if not args:
+        return None, True
+    raw = " ".join(args).strip()
+    key = parse_spender_alias(
+        raw,
+        runtime.settings.owner_primary_name,  # type: ignore[attr-defined]
+        runtime.settings.owner_partner_name,  # type: ignore[attr-defined]
+    )
+    return key, key is not None
+
+
 def _help_text() -> str:
     return (
         "<b>💳 Bot Báo Cáo Chi Tiêu VPBank</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "• /today — Báo cáo chi tiêu hôm nay (kèm hoàn tiền dự kiến)\n"
-        "• /cycle — Báo cáo theo kỳ sao kê thẻ tín dụng\n"
+        "• /today [oc|ech|chung] — Báo cáo hôm nay (lọc được theo người chi)\n"
+        "• /cycle [oc|ech|chung] — Báo cáo kỳ sao kê (kèm chia 50/50 phần chung)\n"
         "• /cashback — Chi tiết hoàn tiền VPBank Z JCB theo danh mục kỳ này\n"
-        "• /month — Báo cáo tháng dương lịch hiện tại\n"
+        "• /month [oc|ech|chung] — Báo cáo tháng dương lịch hiện tại\n"
+        "• /tag &lt;id&gt; &lt;oc|ech|chung&gt; — Đổi người chi cho giao dịch cũ (vd: <code>/tag 12 ech</code>)\n"
         "• /add &lt;số tiền&gt; &lt;mô tả&gt; — Nhập tay tiền mặt (vd: <code>/add 45k ca phe</code>)\n"
         "• /budget [số tiền] — Xem / đặt hạn mức kỳ sao kê\n"
         "• /setcycle [1-28] — Xem / đặt ngày chốt sao kê (VPBank Z JCB: 26)\n"
@@ -109,7 +124,14 @@ async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message:
         return
     runtime = context.bot_data["runtime"]
-    text = await runtime.build_daily_report()
+    spender, valid = _parse_optional_spender(context.args, runtime)
+    if not valid:
+        await update.message.reply_text(
+            "Không hiểu tên người chi. Thử: <code>/today oc</code>, <code>/today ech</code>, <code>/today chung</code>.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    text = await runtime.build_daily_report(spender=spender)
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
 
@@ -118,17 +140,28 @@ async def cmd_cycle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message:
         return
     runtime = context.bot_data["runtime"]
+    spenders = runtime.settings.get_spenders()
+    spender, valid = _parse_optional_spender(context.args, runtime)
+    if not valid:
+        await update.message.reply_text(
+            "Không hiểu tên người chi. Thử: <code>/cycle oc</code>, <code>/cycle ech</code>, <code>/cycle chung</code>.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
     tz = ZoneInfo(runtime.settings.timezone)
     today = datetime.now(tz).date()
     start, end = await runtime.get_current_cycle(today)
     start_iso, end_iso = runtime.date_range_iso(start, end)
-    txs = await runtime.repo.get_transactions_in_range(start_iso, end_iso)
-    summary = await runtime.repo.get_summary_in_range(start_iso, end_iso)
+    txs = await runtime.repo.get_transactions_in_range(start_iso, end_iso, spender=spender)
+    summary = await runtime.repo.get_summary_in_range(start_iso, end_iso, spender=spender)
     cashback = calculate_cashback_summary(txs)
-    budget = await runtime.get_budget_vnd()
+    budget = await runtime.get_budget_vnd() if spender is None else None
     failed = len(await runtime.repo.get_failed_emails(limit=50))
+    title = f"KỲ SAO KÊ ({start.strftime('%d/%m')}–{end.strftime('%d/%m/%Y')})"
+    if spender is not None:
+        title += f" — {get_spender(spender, spenders).display}"
     text = format_period_report(
-        f"KỲ SAO KÊ ({start.strftime('%d/%m')}–{end.strftime('%d/%m/%Y')})",
+        title,
         txs,
         summary,
         budget_vnd=budget,
@@ -137,7 +170,9 @@ async def cmd_cycle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         failed_count=failed,
         today=today,
         cashback=cashback,
-        show_cashback_caps=True,
+        show_cashback_caps=(spender is None),
+        spenders=spenders,
+        filtered_spender=spender,
     )
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
@@ -167,28 +202,89 @@ async def cmd_month(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message:
         return
     runtime = context.bot_data["runtime"]
+    spenders = runtime.settings.get_spenders()
+    spender, valid = _parse_optional_spender(context.args, runtime)
+    if not valid:
+        await update.message.reply_text(
+            "Không hiểu tên người chi. Thử: <code>/month oc</code>, <code>/month ech</code>, <code>/month chung</code>.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
     tz = ZoneInfo(runtime.settings.timezone)
     today = datetime.now(tz).date()
     last_day = calendar.monthrange(today.year, today.month)[1]
     start = today.replace(day=1)
     end = today.replace(day=last_day)
     start_iso, end_iso = runtime.date_range_iso(start, end)
-    txs = await runtime.repo.get_transactions_in_range(start_iso, end_iso)
-    summary = await runtime.repo.get_summary_in_range(start_iso, end_iso)
+    txs = await runtime.repo.get_transactions_in_range(start_iso, end_iso, spender=spender)
+    summary = await runtime.repo.get_summary_in_range(start_iso, end_iso, spender=spender)
     cashback = calculate_cashback_summary(txs)
-    budget = await runtime.get_budget_vnd()
+    budget = await runtime.get_budget_vnd() if spender is None else None
     failed = len(await runtime.repo.get_failed_emails(limit=50))
+    title = f"BÁO CÁO THÁNG {today.strftime('%m/%Y')}"
+    if spender is not None:
+        title += f" — {get_spender(spender, spenders).display}"
     text = format_period_report(
-        f"BÁO CÁO THÁNG {today.strftime('%m/%Y')}",
+        title,
         txs,
         summary,
         budget_vnd=budget,
         failed_count=failed,
         today=today,
         cashback=cashback,
-        show_cashback_caps=True,
+        show_cashback_caps=(spender is None),
+        spenders=spenders,
+        filtered_spender=spender,
     )
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+
+
+@authorized_only
+async def cmd_tag(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.message:
+        return
+    args = context.args or []
+    if len(args) < 2:
+        await update.message.reply_text(
+            "Cách dùng: <code>/tag &lt;id&gt; &lt;oc|ech|chung&gt;</code>\n"
+            "Ví dụ: <code>/tag 12 ech</code> (xem mã #id trong báo cáo /today, /cycle)",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    try:
+        tx_id = int(args[0].lstrip("#"))
+    except ValueError:
+        await update.message.reply_text("Mã giao dịch không hợp lệ. Ví dụ: <code>/tag 12 ech</code>", parse_mode=ParseMode.HTML)
+        return
+    runtime = context.bot_data["runtime"]
+    spender_key = parse_spender_alias(
+        " ".join(args[1:]),
+        runtime.settings.owner_primary_name,
+        runtime.settings.owner_partner_name,
+    )
+    if spender_key is None:
+        await update.message.reply_text(
+            "Tên người chi không hợp lệ. Chọn: <code>oc</code>, <code>ech</code>, hoặc <code>chung</code>.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    tx = await runtime.repo.get_transaction(tx_id)
+    if tx is None:
+        await update.message.reply_text(f"Không tìm thấy giao dịch #{tx_id}.")
+        return
+    await runtime.repo.update_transaction_spender(tx_id, spender_key)
+    updated_tx = await runtime.repo.get_transaction(tx_id)
+    spenders = runtime.settings.get_spenders()
+    text = await runtime.render_tx_card(updated_tx)
+    markup = tx_action_keyboard(
+        tx_id,
+        str(updated_tx["tx_type"]),
+        spender=spender_key,
+        spenders=spenders,
+    )
+    await runtime.sync_tx_cards(tx_id)
+    msg = await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
+    await runtime.repo.save_tx_message(tx_id, msg.chat_id, msg.message_id)
 
 
 @authorized_only
@@ -242,16 +338,24 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         category=category,
         note="",
         dedup_key=dedup_key,
+        spender="shared",
         is_manual=True,
         notified_at=now_iso,
     )
     tx = await runtime.repo.get_transaction(tx_id)
     text = await runtime.render_tx_card(tx)
-    await update.message.reply_text(
+    markup = tx_action_keyboard(
+        tx_id,
+        "purchase",
+        spender="shared",
+        spenders=runtime.settings.get_spenders(),
+    )
+    msg = await update.message.reply_text(
         text,
         parse_mode=ParseMode.HTML,
-        reply_markup=tx_action_keyboard(tx_id, "purchase"),
+        reply_markup=markup,
     )
+    await runtime.repo.save_tx_message(tx_id, msg.chat_id, msg.message_id)
 
 
 @authorized_only
@@ -384,6 +488,16 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     )
     budget = await runtime.get_budget_vnd()
     day = await runtime.get_statement_day()
+    spenders = runtime.settings.get_spenders()
+    user_parts = [f"{spenders['oc'].display} ✅"]
+    if runtime.settings.telegram_partner_user_id > 0:
+        user_parts.append(f"{spenders['ech'].display} ✅")
+    else:
+        user_parts.append(f"{spenders['ech'].display} (chưa cấu hình)")
+    if runtime.settings.telegram_report_chat_id != 0:
+        target_mode = f"Group chung (<code>{runtime.settings.telegram_report_chat_id}</code>)"
+    else:
+        target_mode = f"Tin nhắn riêng ({len(runtime.settings.get_notification_chat_ids())} chat)"
     lines = [
         "🩺 <b>Trạng thái expense-bot</b>",
         "━━━━━━━━━━━━━━━━━━━━",
@@ -391,6 +505,8 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         f"• IMAP IDLE: {'🟢 Đang kết nối' if idle_connected else '🟡 Chưa kết nối'}",
         f"• Lần sync cuối: <code>{html.escape(str(last_sync))}</code>",
         f"• Hybrid LLM: {llm_status}",
+        f"• Người dùng: {', '.join(user_parts)}",
+        f"• Nơi gửi báo cáo: {target_mode}",
         f"• Giao dịch đã lưu: <b>{stats['transactions']}</b>",
         f"• Quy tắc đã học: <b>{stats['learned_rules']}</b> (từ bạn: {stats['user_rules']})",
         f"• Email lỗi parse: <b>{stats['failed_emails']}</b>",
@@ -427,9 +543,18 @@ async def handle_text_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     note_text = update.message.text.strip()[:300]
     await runtime.repo.update_transaction_note(int(tx_id), note_text)
     updated_tx = await runtime.repo.get_transaction(int(tx_id))
+    spenders = runtime.settings.get_spenders()
     card = await runtime.render_tx_card(updated_tx)
-    await update.message.reply_text(
+    markup = tx_action_keyboard(
+        int(tx_id),
+        str(updated_tx["tx_type"]),
+        spender=str(updated_tx.get("spender") or "shared"),
+        spenders=spenders,
+    )
+    await runtime.sync_tx_cards(int(tx_id))
+    msg = await update.message.reply_text(
         f"✅ Đã lưu ghi chú cho giao dịch #{tx_id} ({html.escape(format_category(str(updated_tx['category'])))}):\n\n{card}",
         parse_mode=ParseMode.HTML,
-        reply_markup=tx_action_keyboard(int(tx_id), str(updated_tx["tx_type"])),
+        reply_markup=markup,
     )
+    await runtime.repo.save_tx_message(int(tx_id), msg.chat_id, msg.message_id)

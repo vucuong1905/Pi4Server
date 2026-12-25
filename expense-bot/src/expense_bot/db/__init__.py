@@ -5,6 +5,7 @@ from expense_bot.db.repo import (
     CategoryTotals,
     ExpenseRepository,
     PeriodSummary,
+    SpenderTotals,
     compute_billing_cycle,
 )
 
@@ -13,5 +14,6 @@ __all__ = [
     "Database",
     "ExpenseRepository",
     "PeriodSummary",
+    "SpenderTotals",
     "compute_billing_cycle",
 ]

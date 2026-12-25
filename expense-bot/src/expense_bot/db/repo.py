@@ -44,6 +44,14 @@ class CategoryTotals:
 
 
 @dataclass
+class SpenderTotals:
+    """Spend breakdown for a single spender (oc, ech, shared)."""
+
+    net_vnd: int = 0
+    count: int = 0
+
+
+@dataclass
 class PeriodSummary:
     """Aggregated metrics for a time window."""
 
@@ -53,6 +61,7 @@ class PeriodSummary:
     net_spend: int = 0
     tx_count: int = 0
     by_category: dict[str, CategoryTotals] = field(default_factory=dict)
+    by_spender: dict[str, SpenderTotals] = field(default_factory=dict)
 
 
 class ExpenseRepository:
@@ -120,6 +129,7 @@ class ExpenseRepository:
         category: str,
         note: str,
         dedup_key: str,
+        spender: str = "shared",
         is_manual: bool = False,
         notified_at: str | None = None,
     ) -> tuple[int | None, bool]:
@@ -130,10 +140,10 @@ class ExpenseRepository:
                 INSERT INTO transactions (
                     email_id, tx_code, card_brand, card_last4, tx_time,
                     amount_vnd, original_amount, original_currency, available_limit_vnd,
-                    tx_type, merchant_raw, merchant_clean, category, note,
+                    tx_type, merchant_raw, merchant_clean, category, spender, note,
                     dedup_key, is_manual, notified_at, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     email_id,
@@ -149,6 +159,7 @@ class ExpenseRepository:
                     merchant_raw,
                     merchant_clean,
                     category,
+                    spender or "shared",
                     note,
                     dedup_key,
                     1 if is_manual else 0,
@@ -184,6 +195,13 @@ class ExpenseRepository:
         )
         await self._conn.commit()
 
+    async def update_transaction_spender(self, tx_id: int, spender: str) -> None:
+        await self._conn.execute(
+            "UPDATE transactions SET spender = ? WHERE id = ?",
+            (spender or "shared", tx_id),
+        )
+        await self._conn.commit()
+
     async def update_transaction_type(self, tx_id: int, tx_type: str) -> None:
         await self._conn.execute(
             "UPDATE transactions SET tx_type = ? WHERE id = ?",
@@ -197,6 +215,24 @@ class ExpenseRepository:
             (note.strip(), tx_id),
         )
         await self._conn.commit()
+
+    async def save_tx_message(self, tx_id: int, chat_id: int, message_id: int) -> None:
+        await self._conn.execute(
+            """
+            INSERT OR REPLACE INTO tx_messages (tx_id, chat_id, message_id)
+            VALUES (?, ?, ?)
+            """,
+            (tx_id, int(chat_id), int(message_id)),
+        )
+        await self._conn.commit()
+
+    async def get_tx_messages(self, tx_id: int) -> list[tuple[int, int]]:
+        async with self._conn.execute(
+            "SELECT chat_id, message_id FROM tx_messages WHERE tx_id = ?",
+            (tx_id,),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [(int(row["chat_id"]), int(row["message_id"])) for row in rows]
 
     async def find_matching_rule(self, merchant_raw: str) -> dict[str, Any] | None:
         """Find highest-priority matching merchant rule (user > llm > default, longest pattern)."""
@@ -301,45 +337,72 @@ class ExpenseRepository:
         self,
         start_iso: str,
         end_iso: str,
+        *,
+        spender: str | None = None,
     ) -> list[dict[str, Any]]:
         """Fetch transactions with tx_time in [start_iso, end_iso] ordered chronologically."""
-        async with self._conn.execute(
+        if spender is not None:
+            sql = """
+                SELECT * FROM transactions
+                WHERE tx_time >= ? AND tx_time <= ? AND spender = ?
+                ORDER BY tx_time ASC, id ASC
             """
-            SELECT * FROM transactions
-            WHERE tx_time >= ? AND tx_time <= ?
-            ORDER BY tx_time ASC, id ASC
-            """,
-            (start_iso, end_iso),
-        ) as cursor:
+            params: tuple[Any, ...] = (start_iso, end_iso, spender)
+        else:
+            sql = """
+                SELECT * FROM transactions
+                WHERE tx_time >= ? AND tx_time <= ?
+                ORDER BY tx_time ASC, id ASC
+            """
+            params = (start_iso, end_iso)
+        async with self._conn.execute(sql, params) as cursor:
             rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
-    async def get_summary_in_range(self, start_iso: str, end_iso: str) -> PeriodSummary:
+    async def get_summary_in_range(
+        self,
+        start_iso: str,
+        end_iso: str,
+        *,
+        spender: str | None = None,
+    ) -> PeriodSummary:
         """Compute spend summary excluding card_payment and ignored transactions."""
-        rows = await self.get_transactions_in_range(start_iso, end_iso)
-        summary = PeriodSummary()
+        rows = await self.get_transactions_in_range(start_iso, end_iso, spender=spender)
+        summary = PeriodSummary(
+            by_spender={"oc": SpenderTotals(), "ech": SpenderTotals(), "shared": SpenderTotals()}
+        )
         for tx in rows:
             tx_type = tx["tx_type"]
             amount = int(tx["amount_vnd"])
             category = str(tx["category"] or "khac")
+            tx_spender = str(tx.get("spender") or "shared")
+            if tx_spender not in summary.by_spender:
+                tx_spender = "shared"
+            sp_totals = summary.by_spender[tx_spender]
             if tx_type == "purchase":
                 summary.total_purchase += amount
                 summary.tx_count += 1
                 cat = summary.by_category.setdefault(category, CategoryTotals())
                 cat.net_vnd += amount
                 cat.count += 1
+                sp_totals.net_vnd += amount
+                sp_totals.count += 1
             elif tx_type == "fee_interest":
                 summary.total_fee += amount
                 summary.tx_count += 1
                 cat = summary.by_category.setdefault(category, CategoryTotals())
                 cat.net_vnd += amount
                 cat.count += 1
+                sp_totals.net_vnd += amount
+                sp_totals.count += 1
             elif tx_type == "refund":
                 summary.total_refund += amount
                 summary.tx_count += 1
                 cat = summary.by_category.setdefault(category, CategoryTotals())
                 cat.net_vnd -= amount
                 cat.count += 1
+                sp_totals.net_vnd -= amount
+                sp_totals.count += 1
             # card_payment and ignored are intentionally excluded from spend metrics.
         summary.net_spend = summary.total_purchase + summary.total_fee - summary.total_refund
         return summary

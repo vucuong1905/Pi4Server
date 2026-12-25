@@ -5,10 +5,29 @@ from __future__ import annotations
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from expense_bot.categories import CATEGORIES
+from expense_bot.spenders import SPENDER_ORDER, SpenderInfo, get_spender
 
 
-def tx_action_keyboard(tx_id: int, tx_type: str) -> InlineKeyboardMarkup:
-    """Action row attached to instant transaction alerts."""
+def tx_action_keyboard(
+    tx_id: int,
+    tx_type: str,
+    *,
+    spender: str = "shared",
+    spenders: dict[str, SpenderInfo] | None = None,
+) -> InlineKeyboardMarkup:
+    """Action buttons attached to instant transaction alerts (spender + category + note)."""
+    active_spender = spender if spender in SPENDER_ORDER else "shared"
+    spender_row = []
+    for key in SPENDER_ORDER:
+        info = get_spender(key, spenders)
+        prefix = "✓ " if key == active_spender else ""
+        spender_row.append(
+            InlineKeyboardButton(
+                f"{prefix}{info.short_display}",
+                callback_data=f"set_sp:{tx_id}:{key}",
+            )
+        )
+
     if tx_type in ("ignored", "card_payment"):
         toggle_btn = InlineKeyboardButton(
             "↩️ Tính lại chi tiêu",
@@ -21,6 +40,7 @@ def tx_action_keyboard(tx_id: int, tx_type: str) -> InlineKeyboardMarkup:
         )
     return InlineKeyboardMarkup(
         [
+            spender_row,
             [
                 InlineKeyboardButton("✏️ Đổi danh mục", callback_data=f"cat_menu:{tx_id}"),
                 toggle_btn,

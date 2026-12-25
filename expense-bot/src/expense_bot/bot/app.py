@@ -35,6 +35,7 @@ from expense_bot.bot.handlers import (
     cmd_start,
     cmd_status,
     cmd_sync,
+    cmd_tag,
     cmd_today,
     handle_text_reply,
 )
@@ -133,6 +134,72 @@ class BotRuntime:
         today = ref_date or datetime.now(self.tz).date()
         return compute_billing_cycle(today, await self.get_statement_day())
 
+    async def send_to_targets(
+        self,
+        text: str,
+        *,
+        reply_markup: Any | None = None,
+        tx_id: int | None = None,
+    ) -> list[tuple[int, int]]:
+        """Send HTML message to shared group chat (if set) or each authorized user DM."""
+        sent: list[tuple[int, int]] = []
+        targets = self.settings.get_notification_chat_ids()
+        bot = self.application.bot
+        for chat_id in targets:
+            try:
+                msg = await bot.send_message(
+                    chat_id=chat_id,
+                    text=text,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=reply_markup,
+                )
+                sent.append((chat_id, msg.message_id))
+                if tx_id is not None:
+                    await self.repo.save_tx_message(tx_id, chat_id, msg.message_id)
+            except Exception as exc:
+                logger.warning("Failed sending Telegram message to chat_id=%s: %s", chat_id, exc)
+        return sent
+
+    async def sync_tx_cards(
+        self,
+        tx_id: int,
+        *,
+        exclude_chat_id: int | None = None,
+    ) -> None:
+        """Edit all other tracked Telegram alert messages for tx_id to stay in sync."""
+        tx = await self.repo.get_transaction(tx_id)
+        if tx is None:
+            return
+        spenders = self.settings.get_spenders()
+        text = await self.render_tx_card(tx)
+        markup = tx_action_keyboard(
+            tx_id,
+            str(tx["tx_type"]),
+            spender=str(tx.get("spender") or "shared"),
+            spenders=spenders,
+        )
+        bot = self.application.bot
+        for chat_id, msg_id in await self.repo.get_tx_messages(tx_id):
+            if exclude_chat_id is not None and chat_id == exclude_chat_id:
+                continue
+            try:
+                await bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=msg_id,
+                    text=text,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=markup,
+                )
+            except Exception as exc:
+                if "not modified" not in str(exc).lower():
+                    logger.warning(
+                        "Failed syncing tx card tx_id=%s chat_id=%s msg_id=%s: %s",
+                        tx_id,
+                        chat_id,
+                        msg_id,
+                        exc,
+                    )
+
     async def render_tx_card(self, tx: dict[str, Any]) -> str:
         today = datetime.now(self.tz).date()
         t_start, t_end = self.date_range_iso(today, today)
@@ -153,13 +220,20 @@ class BotRuntime:
             cycle_end=cycle_end,
             tx_cashback=tx_cashback,
             cycle_cashback=cycle_cashback,
+            spenders=self.settings.get_spenders(),
         )
 
-    async def build_daily_report(self, target_date: date | None = None) -> str:
+    async def build_daily_report(
+        self,
+        target_date: date | None = None,
+        *,
+        spender: str | None = None,
+    ) -> str:
         today = target_date or datetime.now(self.tz).date()
+        spenders = self.settings.get_spenders()
         start_iso, end_iso = self.date_range_iso(today, today)
-        txs = await self.repo.get_transactions_in_range(start_iso, end_iso)
-        summary = await self.repo.get_summary_in_range(start_iso, end_iso)
+        txs = await self.repo.get_transactions_in_range(start_iso, end_iso, spender=spender)
+        summary = await self.repo.get_summary_in_range(start_iso, end_iso, spender=spender)
         daily_cashback = calculate_cashback_summary(txs, apply_caps=False)
         cycle_start, cycle_end = await self.get_current_cycle(today)
         c_start, c_end = self.date_range_iso(cycle_start, cycle_end)
@@ -168,32 +242,38 @@ class BotRuntime:
         cycle_cashback = calculate_cashback_summary(cycle_txs)
         budget = await self.get_budget_vnd()
         failed = len(await self.repo.get_failed_emails(limit=50))
+        title = f"BÁO CÁO CHI TIÊU — {today.strftime('%d/%m/%Y')}"
+        if spender is not None:
+            title += f" — {spenders[spender].display}"
         report = format_period_report(
-            f"BÁO CÁO CHI TIÊU — {today.strftime('%d/%m/%Y')}",
+            title,
             txs,
             summary,
             failed_count=failed,
             today=today,
             cashback=daily_cashback,
             show_cashback_caps=False,
+            spenders=spenders,
+            filtered_spender=spender,
         )
-        if budget > 0:
-            pct = int(round((cycle_summary.net_spend / budget) * 100))
-            days_left = (cycle_end - today).days
-            report += (
-                f"\n\n📈 Kỳ sao kê {cycle_start.strftime('%d/%m')}–{cycle_end.strftime('%d/%m')}: "
-                f"<b>{format_vnd(cycle_summary.net_spend)}</b> / {format_vnd(budget)} "
-                f"({pct}%, còn {max(0, days_left)} ngày)"
-                f"\n🎁 Hoàn tiền dự kiến kỳ {cycle_start.strftime('%d/%m')}–{cycle_end.strftime('%d/%m')}: "
-                f"<b>{format_vnd(cycle_cashback.total_cashback_vnd)}</b> / "
-                f"{format_vnd(cycle_cashback.total_cap_vnd)} (/cashback)"
-            )
-        else:
-            report += (
-                f"\n\n🎁 Hoàn tiền dự kiến kỳ {cycle_start.strftime('%d/%m')}–{cycle_end.strftime('%d/%m')}: "
-                f"<b>{format_vnd(cycle_cashback.total_cashback_vnd)}</b> / "
-                f"{format_vnd(cycle_cashback.total_cap_vnd)} (/cashback)"
-            )
+        if spender is None:
+            if budget > 0:
+                pct = int(round((cycle_summary.net_spend / budget) * 100))
+                days_left = (cycle_end - today).days
+                report += (
+                    f"\n\n📈 Kỳ sao kê {cycle_start.strftime('%d/%m')}–{cycle_end.strftime('%d/%m')}: "
+                    f"<b>{format_vnd(cycle_summary.net_spend)}</b> / {format_vnd(budget)} "
+                    f"({pct}%, còn {max(0, days_left)} ngày)"
+                    f"\n🎁 Hoàn tiền dự kiến kỳ {cycle_start.strftime('%d/%m')}–{cycle_end.strftime('%d/%m')}: "
+                    f"<b>{format_vnd(cycle_cashback.total_cashback_vnd)}</b> / "
+                    f"{format_vnd(cycle_cashback.total_cap_vnd)} (/cashback)"
+                )
+            else:
+                report += (
+                    f"\n\n🎁 Hoàn tiền dự kiến kỳ {cycle_start.strftime('%d/%m')}–{cycle_end.strftime('%d/%m')}: "
+                    f"<b>{format_vnd(cycle_cashback.total_cashback_vnd)}</b> / "
+                    f"{format_vnd(cycle_cashback.total_cap_vnd)} (/cashback)"
+                )
         return report
 
     def schedule_push_sync(self) -> None:
@@ -241,20 +321,20 @@ class BotRuntime:
                 synced_at=now.isoformat(),
             )
 
-            if not notify_realtime or self.settings.telegram_allowed_user_id <= 0:
+            targets = self.settings.get_notification_chat_ids()
+            if not notify_realtime or not targets:
                 return stats
 
-            chat_id = self.settings.telegram_allowed_user_id
-            bot = self.application.bot
-
+            spenders = self.settings.get_spenders()
             for tx in fresh_txs:
                 card = await self.render_tx_card(tx)
-                await bot.send_message(
-                    chat_id=chat_id,
-                    text=card,
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=tx_action_keyboard(int(tx["id"]), str(tx["tx_type"])),
+                markup = tx_action_keyboard(
+                    int(tx["id"]),
+                    str(tx["tx_type"]),
+                    spender=str(tx.get("spender") or "shared"),
+                    spenders=spenders,
                 )
+                await self.send_to_targets(card, reply_markup=markup, tx_id=int(tx["id"]))
                 await self.repo.mark_transaction_notified(int(tx["id"]), now.isoformat())
 
             if batch_txs:
@@ -262,22 +342,14 @@ class BotRuntime:
                     batch_txs,
                     failed_count=stats["failed"],
                 )
-                await bot.send_message(
-                    chat_id=chat_id,
-                    text=summary_msg,
-                    parse_mode=ParseMode.HTML,
-                )
+                await self.send_to_targets(summary_msg)
                 for tx in batch_txs:
                     await self.repo.mark_transaction_notified(int(tx["id"]), now.isoformat())
 
             for subj in fresh_failed_subjects[:3]:
-                await bot.send_message(
-                    chat_id=chat_id,
-                    text=(
-                        "⚠️ <b>Không thể parse email mới:</b>\n"
-                        f"{html.escape(subj)}\nXem chi tiết bằng /failed."
-                    ),
-                    parse_mode=ParseMode.HTML,
+                await self.send_to_targets(
+                    "⚠️ <b>Không thể parse email mới:</b>\n"
+                    f"{html.escape(subj)}\nXem chi tiết bằng /failed."
                 )
 
         return stats
@@ -290,7 +362,7 @@ async def _poll_job(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def _daily_report_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     runtime: BotRuntime = context.bot_data["runtime"]
-    if runtime.settings.telegram_allowed_user_id <= 0:
+    if not runtime.settings.get_notification_chat_ids():
         return
     today = datetime.now(runtime.tz).date()
     start_iso, end_iso = runtime.date_range_iso(today, today)
@@ -298,11 +370,7 @@ async def _daily_report_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     if summary.tx_count == 0 and not runtime.settings.send_zero_spend_report:
         return
     report = await runtime.build_daily_report(today)
-    await context.bot.send_message(
-        chat_id=runtime.settings.telegram_allowed_user_id,
-        text=report,
-        parse_mode=ParseMode.HTML,
-    )
+    await runtime.send_to_targets(report)
 
 
 def register_jobs(application: Application, settings: Settings) -> None:
@@ -379,6 +447,7 @@ def build_application(
     application.add_handler(CommandHandler("cycle", cmd_cycle))
     application.add_handler(CommandHandler("cashback", cmd_cashback))
     application.add_handler(CommandHandler("month", cmd_month))
+    application.add_handler(CommandHandler("tag", cmd_tag))
     application.add_handler(CommandHandler("add", cmd_add))
     application.add_handler(CommandHandler("budget", cmd_budget))
     application.add_handler(CommandHandler("setcycle", cmd_setcycle))

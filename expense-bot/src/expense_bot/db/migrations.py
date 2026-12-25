@@ -37,11 +37,19 @@ CREATE TABLE IF NOT EXISTS transactions (
     merchant_raw TEXT NOT NULL,
     merchant_clean TEXT NOT NULL,
     category TEXT NOT NULL DEFAULT 'khac',
+    spender TEXT NOT NULL DEFAULT 'shared',
     note TEXT NOT NULL DEFAULT '',
     dedup_key TEXT NOT NULL UNIQUE,
     is_manual INTEGER NOT NULL DEFAULT 0,
     notified_at TEXT,
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tx_messages (
+    tx_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    PRIMARY KEY (tx_id, chat_id)
 );
 
 CREATE TABLE IF NOT EXISTS category_rules (
@@ -84,8 +92,17 @@ CREATE INDEX IF NOT EXISTS idx_raw_emails_parse_status ON raw_emails(parse_statu
 
 
 async def init_db(conn: aiosqlite.Connection) -> None:
-    """Create tables, indexes, and seed default merchant classification rules."""
+    """Create tables, run additive migrations, create indexes, and seed default rules."""
     await conn.executescript(SCHEMA_SQL)
+    async with conn.execute("PRAGMA table_info(transactions)") as cursor:
+        cols = {str(row[1]) for row in await cursor.fetchall()}
+    if "spender" not in cols:
+        await conn.execute(
+            "ALTER TABLE transactions ADD COLUMN spender TEXT NOT NULL DEFAULT 'shared'"
+        )
+    await conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_transactions_spender ON transactions(spender)"
+    )
     now_iso = datetime.now(UTC).isoformat()
     await conn.executemany(
         """

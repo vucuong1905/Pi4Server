@@ -9,6 +9,7 @@ Bot Telegram theo dõi & báo cáo chi tiêu thẻ tín dụng **VPBank** tự �
 - **Chống spam khi bật/tắt máy local**: giao dịch cũ hơn `REALTIME_ALERT_MAX_AGE_MINUTES` (mặc định 30 phút) hoặc đợt đồng bộ đầu tiên sẽ gộp thành **1 tin nhắn tổng hợp duy nhất**.
 - **Tổng kết cuối ngày** (mặc định `21:30`, múi giờ `Asia/Ho_Chi_Minh`) + theo dõi **Kỳ sao kê thẻ tín dụng** (`/cycle`, mặc định chốt ngày `26` theo chu kỳ `27 → 26` của VPBank Z JCB).
 - **Ước tính hoàn tiền VPBank Z JCB (10/2026)**: tự động tính hoàn tiền **15%** cho 3 danh mục (**Ăn uống**, **Di chuyển & Đặt đồ ăn**, **Giải trí & Fitness** — trần **500.000đ/danh mục**, tổng trần **1.000.000đ/kỳ sao kê**), loại trừ tiền mặt/ví điện tử/phí/trả góp, và theo dõi ngưỡng quy đổi **500.000đ** trên VPBank NEO.
+- **Dùng chung thẻ 2 người (`🐚 Ốc`, `🐸 Ếch`, `💑 Dùng chung`)**: mỗi thông báo giao dịch mới có hàng nút bấm 1 chạm chọn người chi (mặc định `Dùng chung`). Báo cáo tự tách riêng từng người kèm dòng **chia 50/50 phần chung**, hỗ trợ gửi DM cho từng người hoặc vào chung 1 group Telegram.
 - **Tương tác & Tự học**: mỗi tin nhắn báo tức thì có nút `✏️ Đổi danh mục`, `🚫 Bỏ qua / Trả nợ`, `📝 Ghi chú`. Đổi danh mục 1 lần → bot tự lưu quy tắc (`source='user'`) và không bị LLM ghi đè.
 - **Bảo vệ quyền riêng tư**: tự động che tên chủ thẻ, hạn mức còn lại, mã giao dịch, số thẻ đầy đủ, email và số điện thoại trước khi gọi Gemini fallback.
 - **Lưu trữ nhẹ**: 1 file SQLite duy nhất (`data/expenses.db`, WAL mode) — dễ sao lưu và mang sang **Raspberry Pi 4** sau này.
@@ -32,7 +33,8 @@ Bot Telegram theo dõi & báo cáo chi tiêu thẻ tín dụng **VPBank** tự �
 
 ### Bước 3: Tạo Telegram Bot & lấy User ID
 1. Nhắn tin với **`@BotFather`** → `/newbot` → lấy `TELEGRAM_BOT_TOKEN`.
-2. Nhắn tin với **`@userinfobot`** → lấy số `Id` làm `TELEGRAM_ALLOWED_USER_ID` (bot chỉ phản hồi duy nhất ID này).
+2. Nhắn tin với **`@userinfobot`** → lấy số `Id` làm `TELEGRAM_ALLOWED_USER_ID` (Ốc).
+3. *(Khi thêm bạn gái Ếch)*: bảo bạn ấy nhắn `/start` cho `@userinfobot` lấy ID điền vào `TELEGRAM_PARTNER_USER_ID`, và **bấm Start trên bot** (hoặc tạo 1 group chung thêm cả 2 + bot vào rồi điền ID group vào `TELEGRAM_REPORT_CHAT_ID`).
 
 ### Bước 4: Lấy Gemini API Key (Tier 2 Hybrid)
 1. Truy cập Google AI Studio → tạo API Key → điền vào `GEMINI_API_KEY`.
@@ -75,17 +77,18 @@ uv run expense-bot
 
 | Lệnh | Chức năng |
 | :--- | :--- |
-| `/today` | Xem báo cáo chi tiêu hôm nay (kèm hoàn tiền dự kiến từng danh mục) |
-| `/cycle` | Xem báo cáo theo kỳ sao kê thẻ tín dụng (kèm hoàn tiền / trần danh mục) |
+| `/today [oc\|ech\|chung]` | Báo cáo chi tiêu hôm nay (lọc được theo người chi) |
+| `/cycle [oc\|ech\|chung]` | Báo cáo kỳ sao kê (tách theo người chi + chia 50/50 phần chung + hoàn tiền) |
 | `/cashback` | Chi tiết tiến độ hoàn tiền VPBank Z JCB theo 3 nhóm 15% & ngưỡng quy đổi 500k |
-| `/month` | Xem báo cáo tháng dương lịch hiện tại |
+| `/month [oc\|ech\|chung]` | Báo cáo tháng dương lịch hiện tại |
+| `/tag <id> <oc\|ech\|chung>` | Đổi người chi cho giao dịch cũ (xem `#id` trong `/today`, `/cycle`) |
 | `/add <số tiền> <mô tả>` | Nhập tay tiền mặt (vd: `/add 45k ca phe sang`, `/add 1.5tr sua xe`) |
 | `/budget [số tiền]` | Xem hoặc đặt hạn mức kỳ sao kê (vd: `/budget 15tr`) |
 | `/setcycle [1-28]` | Xem hoặc đặt ngày chốt sao kê hằng tháng (VPBank Z JCB: `/setcycle 26`) |
 | `/sync` | Quét Gmail ngay lập tức |
 | `/failed` | Xem danh sách email lỗi chưa parse được |
 | `/export` | Xuất file CSV (UTF-8 BOM, mở thẳng bằng Excel) của kỳ sao kê hiện tại |
-| `/status` | Xem trạng thái kết nối IMAP IDLE, lần sync cuối, số giao dịch & quy tắc đã học |
+| `/status` | Xem trạng thái kết nối IMAP IDLE, user được phép & thống kê DB |
 | `/cancel` | Hủy thao tác đang nhập ghi chú |
 
 ---

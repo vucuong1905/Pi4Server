@@ -15,7 +15,8 @@ from expense_bot.cashback import (
     TxCashbackEstimate,
 )
 from expense_bot.categories import format_category, get_category
-from expense_bot.db.repo import PeriodSummary
+from expense_bot.db.repo import PeriodSummary, SpenderTotals
+from expense_bot.spenders import SPENDER_ORDER, SpenderInfo, get_spender
 
 _CSV_COLUMNS = (
     "id",
@@ -29,6 +30,7 @@ _CSV_COLUMNS = (
     "merchant_clean",
     "merchant_raw",
     "category",
+    "spender",
     "note",
     "tx_code",
     "is_manual",
@@ -148,6 +150,7 @@ def format_instant_alert(
     cycle_end: date | None = None,
     tx_cashback: TxCashbackEstimate | None = None,
     cycle_cashback: CashbackSummary | None = None,
+    spenders: dict[str, SpenderInfo] | None = None,
 ) -> str:
     """Format HTML instant Telegram notification card for a single transaction."""
     tx_type = str(tx.get("tx_type") or "purchase")
@@ -158,11 +161,15 @@ def format_instant_alert(
     amount_text = _esc(format_tx_amount(tx))
     sign_prefix = "+" if tx_type in ("refund", "card_payment") else "-"
     time_text = _esc(_format_tx_time(str(tx.get("tx_time") or "")))
+    spender_key = str(tx.get("spender") or "shared")
+    spender_info = get_spender(spender_key, spenders)
+    spender_suffix = "<i>(mặc định)</i>" if spender_info.key == "shared" else "<i>(tính riêng)</i>"
 
     lines = [
         f"<b>{header} • {card_tag}</b>",
         f"🏪 {merchant}",
         f"💸 <b>{sign_prefix}{amount_text}</b>  •  📂 {cat_label}",
+        f"👤 Người chi: <b>{_esc(spender_info.display)}</b> {spender_suffix}",
         f"🕒 {time_text}",
     ]
 
@@ -255,6 +262,8 @@ def format_period_report(
     max_items: int = 25,
     cashback: CashbackSummary | None = None,
     show_cashback_caps: bool = False,
+    spenders: dict[str, SpenderInfo] | None = None,
+    filtered_spender: str | None = None,
 ) -> str:
     """Format HTML summary report for daily, billing-cycle, or monthly windows."""
     lines = [
@@ -272,6 +281,31 @@ def format_period_report(
         lines.append(
             f"   • Mua sắm: {format_vnd(summary.total_purchase)} | Phí/Lãi: {format_vnd(summary.total_fee)}"
         )
+
+    if filtered_spender is None and summary.tx_count > 0 and summary.by_spender:
+        lines.append("")
+        lines.append("👥 <b>Theo người chi:</b>")
+        for sp_key in SPENDER_ORDER:
+            sp_info = get_spender(sp_key, spenders)
+            sp_totals = summary.by_spender.get(sp_key, SpenderTotals())
+            suffix = "" if sp_key == "shared" else " (riêng)"
+            lines.append(
+                f"• {_esc(sp_info.display)}{suffix}: "
+                f"<b>{format_vnd(sp_totals.net_vnd)}</b> ({sp_totals.count} GD)"
+            )
+        oc_net = summary.by_spender.get("oc", SpenderTotals()).net_vnd
+        ech_net = summary.by_spender.get("ech", SpenderTotals()).net_vnd
+        shared_net = summary.by_spender.get("shared", SpenderTotals()).net_vnd
+        if shared_net != 0:
+            oc_share = shared_net // 2
+            ech_share = shared_net - oc_share
+            oc_info = get_spender("oc", spenders)
+            ech_info = get_spender("ech", spenders)
+            lines.append(
+                f"⚖️ <b>Quy đổi 50/50 phần chung:</b> "
+                f"{_esc(oc_info.short_display)}: <b>{format_vnd(oc_net + oc_share)}</b> | "
+                f"{_esc(ech_info.short_display)}: <b>{format_vnd(ech_net + ech_share)}</b>"
+            )
 
     if summary.by_category:
         lines.append("")
@@ -322,6 +356,7 @@ def format_period_report(
             t_str = _esc(_format_tx_time(str(tx.get("tx_time") or ""), "%d/%m %H:%M"))
             merchant = _esc(tx.get("merchant_clean") or tx.get("merchant_raw") or "")
             cat_info = get_category(str(tx.get("category") or "khac"))
+            sp_info = get_spender(str(tx.get("spender") or "shared"), spenders)
             amt_str = _esc(format_tx_amount(tx))
             if tx_type == "refund":
                 badge = f"+{amt_str} (hoàn)"
@@ -331,8 +366,10 @@ def format_period_report(
                 badge = amt_str
             note = str(tx.get("note") or "").strip()
             note_suffix = f" — <i>{_esc(note)}</i>" if note else ""
+            id_suffix = f" #{tx['id']}" if tx.get("id") is not None else ""
             lines.append(
-                f"{idx}. {t_str} • {merchant} • <b>{badge}</b> [{_esc(cat_info.label)}]{note_suffix}"
+                f"{idx}. {t_str} • {merchant} • <b>{badge}</b> [{_esc(cat_info.label)}]"
+                f" • {sp_info.emoji}{id_suffix}{note_suffix}"
             )
         if len(active_txs) > max_items:
             lines.append(f"<i>... và {len(active_txs) - max_items} giao dịch khác (/export để xem đủ).</i>")
