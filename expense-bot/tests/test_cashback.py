@@ -282,3 +282,259 @@ def test_cashback_reports_and_command_registration(tmp_path: Path) -> None:
             if hasattr(h, "commands"):
                 commands.update(h.commands)
     assert "cashback" in commands
+
+
+def test_default_spend_limits_aliases_and_statuses() -> None:
+    from expense_bot.cashback import (
+        DEFAULT_CATEGORY_SPEND_LIMITS_VND,
+        TOTAL_CYCLE_SPEND_CAP_VND,
+        parse_cashback_category_alias,
+    )
+
+    assert DEFAULT_CATEGORY_SPEND_LIMITS_VND == {
+        "an_uong": 3_333_334,
+        "di_chuyen": 3_333_334,
+        "giai_tri": 3_333_334,
+    }
+    assert TOTAL_CYCLE_SPEND_CAP_VND == 6_666_667
+
+    assert parse_cashback_category_alias("an_uong") == "an_uong"
+    assert parse_cashback_category_alias("Ăn uống") == "an_uong"
+    assert parse_cashback_category_alias("cafe") == "an_uong"
+    assert parse_cashback_category_alias("di-chuyen") == "di_chuyen"
+    assert parse_cashback_category_alias("Đặt đồ ăn") == "di_chuyen"
+    assert parse_cashback_category_alias("Di chuyển & Đặt đồ ăn") == "di_chuyen"
+    assert parse_cashback_category_alias("grab") == "di_chuyen"
+    assert parse_cashback_category_alias("giai tri") == "giai_tri"
+    assert parse_cashback_category_alias("gym") == "giai_tri"
+    assert parse_cashback_category_alias("unknown_cat") is None
+
+    # ok (<80%), warning (80%-99%), reached at 3,333,333 (rounding cap boundary)
+    s_ok_warn_reach = calculate_cashback_summary(
+        [
+            _tx(1, category="an_uong", amount_vnd=1_000_000),
+            _tx(2, category="di_chuyen", amount_vnd=2_700_000),  # ~81%
+            _tx(3, category="giai_tri", amount_vnd=3_333_333),  # raw_cb = 500,000 exact cap
+        ]
+    )
+    assert s_ok_warn_reach.by_category["an_uong"].limit_status == "ok"
+    assert s_ok_warn_reach.by_category["di_chuyen"].limit_status == "warning"
+    assert s_ok_warn_reach.by_category["giai_tri"].limit_status == "reached"
+    assert s_ok_warn_reach.by_category["giai_tri"].remaining_spend_limit_vnd == 0
+    assert s_ok_warn_reach.by_category["giai_tri"].remaining_cap_vnd == 0
+
+    # exact 3,333,334 reached
+    s_exact = calculate_cashback_summary([_tx(1, category="an_uong", amount_vnd=3_333_334)])
+    assert s_exact.by_category["an_uong"].limit_status == "reached"
+    assert s_exact.by_category["an_uong"].over_spend_limit_vnd == 0
+
+    # exceeded category does NOT artificially eat remaining cycle spend allowance
+    s_exceed = calculate_cashback_summary([_tx(1, category="giai_tri", amount_vnd=5_000_000)])
+    assert s_exceed.by_category["giai_tri"].limit_status == "exceeded"
+    assert s_exceed.by_category["giai_tri"].over_spend_limit_vnd == 1_666_666
+    assert s_exceed.total_eligible_spend_vnd == 5_000_000
+    assert s_exceed.total_cashback_vnd == 500_000
+    assert s_exceed.total_remaining_cap_vnd == 500_000
+    assert s_exceed.total_remaining_spend_to_cap_vnd == 3_333_334
+
+
+def test_spend_limit_formatters_all_states() -> None:
+    from expense_bot.reports.formatter import (
+        format_budget_report,
+        format_cashback_limits_compact,
+    )
+
+    txs_ok = [_tx(1, category="an_uong", amount_vnd=500_000)]
+    cb_ok = calculate_cashback_summary(txs_ok)
+    alert_ok = format_instant_alert(
+        txs_ok[0], today_net=500_000, cycle_net=500_000, budget_vnd=15_000_000, cycle_cashback=cb_ok
+    )
+    assert "🎯 Hạn mức" in alert_ok
+    assert "500.000đ</b> / 3.333.334đ" in alert_ok
+
+    txs_warn = [_tx(1, category="an_uong", amount_vnd=2_800_000)]
+    cb_warn = calculate_cashback_summary(txs_warn)
+    alert_warn = format_instant_alert(
+        txs_warn[0], today_net=2_800_000, cycle_net=2_800_000, budget_vnd=15_000_000, cycle_cashback=cb_warn
+    )
+    assert "⚠️ <b>Sắp chạm hạn mức" in alert_warn
+    assert "chỉ còn 533.334đ" in alert_warn
+
+    txs_reach = [_tx(1, category="an_uong", amount_vnd=3_333_334)]
+    cb_reach = calculate_cashback_summary(txs_reach)
+    alert_reach = format_instant_alert(
+        txs_reach[0], today_net=3_333_334, cycle_net=3_333_334, budget_vnd=15_000_000, cycle_cashback=cb_reach
+    )
+    assert "🛑 <b>Chạm hạn mức" in alert_reach
+    assert "chi thêm 0%" in alert_reach
+
+    txs_exceed = [_tx(1, category="an_uong", amount_vnd=4_000_000)]
+    cb_exceed = calculate_cashback_summary(txs_exceed)
+    alert_exceed = format_instant_alert(
+        txs_exceed[0], today_net=4_000_000, cycle_net=4_000_000, budget_vnd=15_000_000, cycle_cashback=cb_exceed
+    )
+    assert "🚨 <b>Vượt hạn mức" in alert_exceed
+    assert "vượt 666.666đ" in alert_exceed
+    assert "phần vượt 0%" in alert_exceed
+
+    # Total cycle cap reached while new transaction's own category is still "ok"
+    txs_cycle_full = [
+        _tx(1, category="an_uong", amount_vnd=3_500_000),
+        _tx(2, category="giai_tri", amount_vnd=3_500_000),
+        _tx(3, category="di_chuyen", amount_vnd=100_000),
+    ]
+    cb_full = calculate_cashback_summary(txs_cycle_full)
+    alert_full = format_instant_alert(
+        txs_cycle_full[2],
+        today_net=100_000,
+        cycle_net=7_100_000,
+        budget_vnd=15_000_000,
+        cycle_cashback=cb_full,
+    )
+    assert "🎯 Hạn mức" in alert_full
+    assert "Tổng hoàn tiền kỳ đã chạm trần 1.000.000đ" in alert_full
+
+    # Custom lower limit shows custom annotation in budget & cashback reports
+    cb_custom = calculate_cashback_summary(
+        [_tx(1, category="an_uong", amount_vnd=2_000_000)],
+        category_limits={"an_uong": 2_000_000},
+    )
+    assert cb_custom.by_category["an_uong"].limit_status == "reached"
+    budget_text = format_budget_report(
+        15_000_000,
+        2_000_000,
+        cb_custom,
+        cycle_start=date(2026, 11, 27),
+        cycle_end=date(2026, 12, 26),
+    )
+    assert "tùy chỉnh; trần 500k = 3.333.334đ" in budget_text
+    assert "6.666.667đ" in budget_text
+
+    cb_text = format_cashback_report(
+        cb_custom,
+        cycle_start=date(2026, 11, 27),
+        cycle_end=date(2026, 12, 26),
+        today=date(2026, 12, 24),
+    )
+    assert "tùy chỉnh; trần 500k = 3.333.334đ" in cb_text
+    assert "Đạt hạn mức đã đặt!" in cb_text
+    assert "Tổng chi 3 nhóm hoàn tiền:" in cb_text
+
+    compact = format_cashback_limits_compact(cb_full)
+    assert "Hạn mức 3 nhóm hoàn 15%" in compact
+    assert "Tổng hoàn tiền kỳ đã chạm trần 1.000.000đ!" in compact
+
+    period_text = format_period_report(
+        "KỲ SAO KÊ",
+        txs_exceed,
+        PeriodSummary(
+            total_purchase=4_000_000,
+            net_spend=4_000_000,
+            tx_count=1,
+            by_category={"an_uong": CategoryTotals(net_vnd=4_000_000, count=1)},
+        ),
+        cashback=cb_exceed,
+        show_cashback_caps=True,
+    )
+    assert "Hạn mức hoàn tiền: 4.000.000đ / 3.333.334đ" in period_text
+    assert "Tổng chi 3 nhóm hoàn tiền: <b>4.000.000đ</b> / 6.666.667đ" in period_text
+
+
+async def test_category_budgets_persistence_daily_report_and_cmd_budget(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from expense_bot.bot.handlers import cmd_budget
+
+    db = Database(tmp_path / "budget.db")
+    await db.connect()
+    try:
+        settings = Settings(
+            telegram_bot_token="123456:TESTTOKEN",
+            telegram_allowed_user_id=111222333,
+            gmail_email="test@example.com",
+            gmail_app_password="abcd efgh ijkl mnop",
+            database_path=tmp_path / "budget.db",
+        )
+        from expense_bot.db.repo import ExpenseRepository
+
+        repo = ExpenseRepository(db.conn)
+        _, runtime = build_application(settings, db, repo, None, start_idle_watcher=False)
+
+        assert await runtime.get_category_budgets() == {
+            "an_uong": 3_333_334,
+            "di_chuyen": 3_333_334,
+            "giai_tri": 3_333_334,
+        }
+
+        await runtime.set_category_budget("an_uong", 2_500_000)
+        assert (await runtime.get_category_budgets())["an_uong"] == 2_500_000
+
+        await runtime.reset_category_budgets("an_uong")
+        assert (await runtime.get_category_budgets())["an_uong"] == 3_333_334
+
+        await repo.set_setting("tmp_key", "val")
+        assert await repo.get_setting("tmp_key") == "val"
+        await repo.delete_setting("tmp_key")
+        assert await repo.get_setting("tmp_key") is None
+
+        # Verify build_daily_report includes compact cashback limits footer
+        daily = await runtime.build_daily_report(date(2026, 12, 24))
+        assert "Hạn mức 3 nhóm hoàn 15%" in daily
+        assert "3.333.334đ" in daily
+
+        replies: list[str] = []
+
+        class FakeMessage:
+            async def reply_text(self, text: str, **kwargs: Any) -> None:
+                replies.append(text)
+
+        async def run_budget(args: list[str]) -> str:
+            update = SimpleNamespace(
+                effective_user=SimpleNamespace(id=111222333),
+                message=FakeMessage(),
+                callback_query=None,
+            )
+            context = SimpleNamespace(args=args, bot_data={"runtime": runtime})
+            await cmd_budget(update, context)
+            return replies[-1]
+
+        out_view = await run_budget([])
+        assert "HẠN MỨC CHI TIÊU KỲ SAO KÊ" in out_view
+        assert "3.333.334đ" in out_view
+
+        out_total = await run_budget(["12tr"])
+        assert "12.000.000đ" in out_total
+        assert await runtime.get_budget_vnd() == 12_000_000
+
+        out_cat = await run_budget(["an_uong", "2.5tr"])
+        assert "2.500.000đ" in out_cat
+        assert (await runtime.get_category_budgets())["an_uong"] == 2_500_000
+
+        out_multi = await run_budget(["an", "uong", "2tr"])
+        assert "2.000.000đ" in out_multi
+        assert (await runtime.get_category_budgets())["an_uong"] == 2_000_000
+
+        out_over_warn = await run_budget(["di_chuyen", "4tr"])
+        assert "4.000.000đ" in out_over_warn
+        assert "không được hoàn thêm" in out_over_warn
+
+        out_cat_info = await run_budget(["giai_tri"])
+        assert "3.333.334đ" in out_cat_info
+
+        out_reset_one = await run_budget(["an_uong", "reset"])
+        assert "3.333.334đ" in out_reset_one
+        assert (await runtime.get_category_budgets())["an_uong"] == 3_333_334
+        assert (await runtime.get_category_budgets())["di_chuyen"] == 4_000_000
+
+        out_reset_all = await run_budget(["reset"])
+        assert "cả 3 nhóm" in out_reset_all
+        assert (await runtime.get_category_budgets())["di_chuyen"] == 3_333_334
+
+        out_bad = await run_budget(["abcxyz"])
+        assert "Không hiểu tham số" in out_bad
+
+        out_bad_cat = await run_budget(["khac", "1tr"])
+        assert "Nhóm hoàn tiền không hợp lệ" in out_bad_cat
+    finally:
+        await db.close()
+

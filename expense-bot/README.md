@@ -8,7 +8,7 @@ Bot Telegram theo dõi & báo cáo chi tiêu thẻ tín dụng **VPBank** tự �
 - **Không đụng vào trạng thái đã đọc**: luôn mở nhãn ở chế độ `readonly=True` và dùng `BODY.PEEK[]`.
 - **Chống spam khi bật/tắt máy local**: giao dịch cũ hơn `REALTIME_ALERT_MAX_AGE_MINUTES` (mặc định 30 phút) hoặc đợt đồng bộ đầu tiên sẽ gộp thành **1 tin nhắn tổng hợp duy nhất**.
 - **Tổng kết cuối ngày** (mặc định `21:30`, múi giờ `Asia/Ho_Chi_Minh`) + theo dõi **Kỳ sao kê thẻ tín dụng** (`/cycle`, mặc định chốt ngày `26` theo chu kỳ `27 → 26` của VPBank Z JCB).
-- **Ước tính hoàn tiền VPBank Z JCB (10/2026)**: tự động tính hoàn tiền **15%** cho 3 danh mục (**Ăn uống**, **Di chuyển & Đặt đồ ăn**, **Giải trí & Fitness** — trần **500.000đ/danh mục**, tổng trần **1.000.000đ/kỳ sao kê**), loại trừ tiền mặt/ví điện tử/phí/trả góp, và theo dõi ngưỡng quy đổi **500.000đ** trên VPBank NEO.
+- **Ước tính hoàn tiền VPBank Z JCB (10/2026)**: tự động tính hoàn tiền **15%** cho 3 danh mục (**Ăn uống**, **Di chuyển & Đặt đồ ăn**, **Giải trí & Fitness** — trần **500.000đ/danh mục**, tổng trần **1.000.000đ/kỳ sao kê**), đặt sẵn **hạn mức chi tiêu mặc định `3.333.334đ`/danh mục** (đủ nhận tối đa 500k hoàn tiền) kèm cảnh báo **80% / chạm trần / vượt hạn mức**, loại trừ tiền mặt/ví điện tử/phí/trả góp, và theo dõi ngưỡng quy đổi **500.000đ** trên VPBank NEO.
 - **Dùng chung thẻ 2 người (`🐚 Ốc`, `🐸 Ếch`, `💑 Dùng chung`)**: mỗi thông báo giao dịch mới có hàng nút bấm 1 chạm chọn người chi (mặc định `Dùng chung`). Báo cáo tự tách riêng từng người kèm dòng **chia 50/50 phần chung**, hỗ trợ gửi DM cho từng người hoặc vào chung 1 group Telegram.
 - **Tương tác & Tự học**: mỗi tin nhắn báo tức thì có nút `✏️ Đổi danh mục`, `🚫 Bỏ qua / Trả nợ`, `📝 Ghi chú`. Đổi danh mục 1 lần → bot tự lưu quy tắc (`source='user'`) và không bị LLM ghi đè.
 - **Bảo vệ quyền riêng tư**: tự động che tên chủ thẻ, hạn mức còn lại, mã giao dịch, số thẻ đầy đủ, email và số điện thoại trước khi gọi Gemini fallback.
@@ -83,7 +83,7 @@ uv run expense-bot
 | `/month [oc\|ech\|chung]` | Báo cáo tháng dương lịch hiện tại |
 | `/tag <id> <oc\|ech\|chung>` | Đổi người chi cho giao dịch cũ (xem `#id` trong `/today`, `/cycle`) |
 | `/add <số tiền> <mô tả>` | Nhập tay tiền mặt (vd: `/add 45k ca phe sang`, `/add 1.5tr sua xe`) |
-| `/budget [số tiền]` | Xem hoặc đặt hạn mức kỳ sao kê (vd: `/budget 15tr`) |
+| `/budget [số tiền \| nhóm số_tiền \| reset]` | Xem hạn mức tổng & 3 nhóm hoàn 15% (mặc định `3.333.334đ`/nhóm), đổi hạn mức tổng (`/budget 15tr`), đổi riêng 1 nhóm (`/budget an_uong 2.5tr`), hoặc reset (`/budget reset`, `/budget an_uong reset`) |
 | `/setcycle [1-28]` | Xem hoặc đặt ngày chốt sao kê hằng tháng (VPBank Z JCB: `/setcycle 26`) |
 | `/sync` | Quét Gmail ngay lập tức |
 | `/failed` | Xem danh sách email lỗi chưa parse được |

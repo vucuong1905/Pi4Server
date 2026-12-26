@@ -16,10 +16,16 @@ from telegram.ext import ContextTypes
 
 from expense_bot.bot.auth import authorized_only
 from expense_bot.bot.keyboards import tx_action_keyboard
-from expense_bot.cashback import calculate_cashback_summary
+from expense_bot.cashback import (
+    DEFAULT_CATEGORY_SPEND_LIMITS_VND,
+    VPBANK_Z_JCB_RULES,
+    calculate_cashback_summary,
+    parse_cashback_category_alias,
+)
 from expense_bot.categories import format_category
 from expense_bot.reports.formatter import (
     export_transactions_csv,
+    format_budget_report,
     format_cashback_report,
     format_period_report,
     format_vnd,
@@ -97,7 +103,7 @@ def _help_text() -> str:
         "• /month [oc|ech|chung] — Báo cáo tháng dương lịch hiện tại\n"
         "• /tag &lt;id&gt; &lt;oc|ech|chung&gt; — Đổi người chi cho giao dịch cũ (vd: <code>/tag 12 ech</code>)\n"
         "• /add &lt;số tiền&gt; &lt;mô tả&gt; — Nhập tay tiền mặt (vd: <code>/add 45k ca phe</code>)\n"
-        "• /budget [số tiền] — Xem / đặt hạn mức kỳ sao kê\n"
+        "• /budget [số tiền | nhóm số_tiền | reset] — Xem / đặt hạn mức tổng &amp; 3 nhóm hoàn 15% (mặc định 3.333.334đ)\n"
         "• /setcycle [1-28] — Xem / đặt ngày chốt sao kê (VPBank Z JCB: 26)\n"
         "• /sync — Quét Gmail ngay lập tức\n"
         "• /failed — Xem email lỗi chưa parse được\n"
@@ -154,7 +160,8 @@ async def cmd_cycle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     start_iso, end_iso = runtime.date_range_iso(start, end)
     txs = await runtime.repo.get_transactions_in_range(start_iso, end_iso, spender=spender)
     summary = await runtime.repo.get_summary_in_range(start_iso, end_iso, spender=spender)
-    cashback = calculate_cashback_summary(txs)
+    category_limits = await runtime.get_category_budgets()
+    cashback = calculate_cashback_summary(txs, category_limits=category_limits)
     budget = await runtime.get_budget_vnd() if spender is None else None
     failed = len(await runtime.repo.get_failed_emails(limit=50))
     title = f"KỲ SAO KÊ ({start.strftime('%d/%m')}–{end.strftime('%d/%m/%Y')})"
@@ -187,7 +194,8 @@ async def cmd_cashback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     start, end = await runtime.get_current_cycle(today)
     start_iso, end_iso = runtime.date_range_iso(start, end)
     txs = await runtime.repo.get_transactions_in_range(start_iso, end_iso)
-    cashback = calculate_cashback_summary(txs)
+    category_limits = await runtime.get_category_budgets()
+    cashback = calculate_cashback_summary(txs, category_limits=category_limits)
     text = format_cashback_report(
         cashback,
         cycle_start=start,
@@ -218,7 +226,8 @@ async def cmd_month(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     start_iso, end_iso = runtime.date_range_iso(start, end)
     txs = await runtime.repo.get_transactions_in_range(start_iso, end_iso, spender=spender)
     summary = await runtime.repo.get_summary_in_range(start_iso, end_iso, spender=spender)
-    cashback = calculate_cashback_summary(txs)
+    category_limits = await runtime.get_category_budgets()
+    cashback = calculate_cashback_summary(txs, category_limits=category_limits)
     budget = await runtime.get_budget_vnd() if spender is None else None
     failed = len(await runtime.repo.get_failed_emails(limit=50))
     title = f"BÁO CÁO THÁNG {today.strftime('%m/%Y')}"
@@ -358,32 +367,124 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await runtime.repo.save_tx_message(tx_id, msg.chat_id, msg.message_id)
 
 
+_RESET_TOKENS = frozenset({"reset", "default", "mac_dinh"})
+
+
 @authorized_only
 async def cmd_budget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message:
         return
     runtime = context.bot_data["runtime"]
-    if not context.args:
-        current = await runtime.get_budget_vnd()
+    args = context.args or []
+
+    if not args:
+        tz = ZoneInfo(runtime.settings.timezone)
+        today = datetime.now(tz).date()
+        start, end = await runtime.get_current_cycle(today)
+        start_iso, end_iso = runtime.date_range_iso(start, end)
+        txs = await runtime.repo.get_transactions_in_range(start_iso, end_iso)
+        summary = await runtime.repo.get_summary_in_range(start_iso, end_iso)
+        category_limits = await runtime.get_category_budgets()
+        cashback = calculate_cashback_summary(txs, category_limits=category_limits)
+        total_budget = await runtime.get_budget_vnd()
+        text = format_budget_report(
+            total_budget,
+            summary.net_spend,
+            cashback,
+            cycle_start=start,
+            cycle_end=end,
+        )
+        await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+        return
+
+    if len(args) == 1:
+        token = args[0].strip().lower()
+        if token in _RESET_TOKENS:
+            await runtime.reset_category_budgets()
+            default_lim = format_vnd(next(iter(DEFAULT_CATEGORY_SPEND_LIMITS_VND.values())))
+            await update.message.reply_text(
+                f"✅ Đã đưa cả 3 nhóm hoàn 15% về hạn mức mặc định <b>{default_lim}</b> "
+                "(đủ nhận tối đa 500.000đ hoàn tiền/nhóm).",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        amount = parse_vn_amount(args[0])
+        if amount is not None:
+            await runtime.repo.set_setting("monthly_budget_vnd", str(amount))
+            await update.message.reply_text(
+                f"✅ Đã cập nhật hạn mức tổng kỳ sao kê thành <b>{format_vnd(amount)}</b>.",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        cat_key = parse_cashback_category_alias(args[0])
+        if cat_key is not None:
+            limits = await runtime.get_category_budgets()
+            default_lim = DEFAULT_CATEGORY_SPEND_LIMITS_VND[cat_key]
+            cur_lim = limits[cat_key]
+            tag = "mặc định" if cur_lim == default_lim else f"tùy chỉnh; mặc định {format_vnd(default_lim)}"
+            await update.message.reply_text(
+                f"🎯 Hạn mức <b>{html.escape(format_category(cat_key))}</b>: "
+                f"<b>{format_vnd(cur_lim)}</b> ({tag})\n"
+                f"Để đổi: <code>/budget {cat_key} 2.5tr</code>\n"
+                f"Để reset: <code>/budget {cat_key} reset</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
         await update.message.reply_text(
-            f"💰 Hạn mức kỳ sao kê hiện tại: <b>{format_vnd(current)}</b>\n"
-            "Để đổi: <code>/budget 15tr</code> hoặc <code>/budget 15000000</code>",
+            "Không hiểu tham số. Ví dụ:\n"
+            "• <code>/budget</code> — Xem hạn mức tổng &amp; 3 nhóm hoàn tiền\n"
+            "• <code>/budget 15tr</code> — Đổi hạn mức tổng kỳ sao kê\n"
+            "• <code>/budget an_uong 2.5tr</code> — Đổi hạn mức 1 nhóm\n"
+            "• <code>/budget an_uong reset</code> hoặc <code>/budget reset</code>",
             parse_mode=ParseMode.HTML,
         )
         return
 
-    amount = parse_vn_amount(context.args[0])
-    if amount is None:
+    cat_raw = " ".join(args[:-1])
+    val_raw = args[-1].strip()
+    cat_key = parse_cashback_category_alias(cat_raw)
+    if cat_key is None:
         await update.message.reply_text(
-            "Số tiền không hợp lệ. Ví dụ: <code>/budget 15tr</code>",
+            "Nhóm hoàn tiền không hợp lệ. Chọn: <code>an_uong</code>, <code>di_chuyen</code>, "
+            "hoặc <code>giai_tri</code>.\nVí dụ: <code>/budget an_uong 2.5tr</code>",
             parse_mode=ParseMode.HTML,
         )
         return
-    await runtime.repo.set_setting("monthly_budget_vnd", str(amount))
-    await update.message.reply_text(
-        f"✅ Đã cập nhật hạn mức kỳ sao kê thành <b>{format_vnd(amount)}</b>.",
-        parse_mode=ParseMode.HTML,
+
+    if val_raw.lower() in _RESET_TOKENS:
+        await runtime.reset_category_budgets(cat_key)
+        default_lim = DEFAULT_CATEGORY_SPEND_LIMITS_VND[cat_key]
+        await update.message.reply_text(
+            f"✅ Đã đưa hạn mức <b>{html.escape(format_category(cat_key))}</b> về mặc định "
+            f"<b>{format_vnd(default_lim)}</b> (đủ nhận tối đa 500.000đ hoàn tiền).",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    amount = parse_vn_amount(val_raw)
+    if amount is None:
+        await update.message.reply_text(
+            f"Số tiền không hợp lệ: <code>{html.escape(val_raw)}</code>. "
+            f"Ví dụ: <code>/budget {cat_key} 2.5tr</code> hoặc <code>/budget {cat_key} reset</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    await runtime.set_category_budget(cat_key, amount)
+    cap_spend = VPBANK_Z_JCB_RULES[cat_key].spend_cap_vnd
+    msg = (
+        f"✅ Đã đặt hạn mức <b>{html.escape(format_category(cat_key))}</b> thành "
+        f"<b>{format_vnd(amount)}</b> / kỳ sao kê."
     )
+    if amount > cap_spend:
+        msg += (
+            f"\n⚠️ <i>Lưu ý: Vượt mốc <b>{format_vnd(cap_spend)}</b> sẽ không được hoàn thêm "
+            "(đã đủ trần 500.000đ/nhóm).</i>"
+        )
+    await update.message.reply_text(msg, parse_mode=ParseMode.HTML)
 
 
 @authorized_only
@@ -487,6 +588,11 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         else "Tắt (chỉ Regex)"
     )
     budget = await runtime.get_budget_vnd()
+    cat_limits = await runtime.get_category_budgets()
+    cat_limits_text = " | ".join(
+        f"{html.escape(format_category(k))}: {format_vnd(cat_limits[k])}"
+        for k in VPBANK_Z_JCB_RULES
+    )
     day = await runtime.get_statement_day()
     spenders = runtime.settings.get_spenders()
     user_parts = [f"{spenders['oc'].display} ✅"]
@@ -511,6 +617,7 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         f"• Quy tắc đã học: <b>{stats['learned_rules']}</b> (từ bạn: {stats['user_rules']})",
         f"• Email lỗi parse: <b>{stats['failed_emails']}</b>",
         f"• Hạn mức kỳ: <b>{format_vnd(budget)}</b> | Chốt ngày <b>{day}</b>",
+        f"• Hạn mức 3 nhóm hoàn 15%: {cat_limits_text}",
     ]
     if idle_err:
         lines.append(f"• Lỗi IDLE gần nhất: <i>{html.escape(idle_err[:150])}</i>")

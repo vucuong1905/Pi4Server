@@ -18,6 +18,12 @@ class CashbackRule:
     cap_vnd: int
 
 
+    @property
+    def spend_cap_vnd(self) -> int:
+        """Minimum eligible spend needed to reach cap_vnd at rate_pct."""
+        return math.ceil(self.cap_vnd * 100 / self.rate_pct)
+
+
 VPBANK_Z_JCB_RULES: dict[str, CashbackRule] = {
     "an_uong": CashbackRule("an_uong", rate_pct=15, cap_vnd=500_000),
     "di_chuyen": CashbackRule("di_chuyen", rate_pct=15, cap_vnd=500_000),
@@ -25,6 +31,34 @@ VPBANK_Z_JCB_RULES: dict[str, CashbackRule] = {
 }
 TOTAL_CYCLE_CAP_VND = 1_000_000
 REDEEM_MINIMUM_VND = 500_000
+DEFAULT_CATEGORY_SPEND_LIMITS_VND: dict[str, int] = {
+    k: r.spend_cap_vnd for k, r in VPBANK_Z_JCB_RULES.items()
+}
+TOTAL_CYCLE_SPEND_CAP_VND = math.ceil(TOTAL_CYCLE_CAP_VND * 100 / 15)
+CATEGORY_LIMIT_WARNING_PCT = 80
+
+_CASHBACK_CATEGORY_ALIASES: dict[str, str] = {
+    "AN UONG": "an_uong",
+    "ANUONG": "an_uong",
+    "AN": "an_uong",
+    "EAT": "an_uong",
+    "FOOD": "an_uong",
+    "CAFE": "an_uong",
+    "DI CHUYEN": "di_chuyen",
+    "DICHUYEN": "di_chuyen",
+    "DI": "di_chuyen",
+    "DAT DO AN": "di_chuyen",
+    "DI CHUYEN DAT DO AN": "di_chuyen",
+    "GRAB": "di_chuyen",
+    "TRANSPORT": "di_chuyen",
+    "GIAI TRI": "giai_tri",
+    "GIAITRI": "giai_tri",
+    "GIAI": "giai_tri",
+    "FITNESS": "giai_tri",
+    "GYM": "giai_tri",
+    "GIAI TRI FITNESS": "giai_tri",
+    "ENTERTAINMENT": "giai_tri",
+}
 
 _EXCLUDED_MERCHANT_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(pat, re.IGNORECASE)
@@ -64,6 +98,12 @@ class CategoryCashback:
     capped_cashback_vnd: int
     remaining_cap_vnd: int
     remaining_spend_to_cap_vnd: int
+    cashback_spend_cap_vnd: int
+    spend_limit_vnd: int
+    spend_limit_pct: int
+    remaining_spend_limit_vnd: int
+    over_spend_limit_vnd: int
+    limit_status: str
 
 
 @dataclass(frozen=True)
@@ -78,6 +118,9 @@ class CashbackSummary:
     excluded_tx_count: int
     excluded_spend_vnd: int
     reached_redeem_min: bool
+    total_eligible_spend_vnd: int
+    total_spend_cap_vnd: int
+    total_remaining_spend_to_cap_vnd: int
 
 
 @dataclass(frozen=True)
@@ -94,6 +137,15 @@ def _normalize_text(text: str) -> str:
     replaced = text.replace("đ", "d").replace("Đ", "D")
     nfkd = unicodedata.normalize("NFKD", replaced)
     return "".join(ch for ch in nfkd if not unicodedata.combining(ch)).upper()
+
+
+def parse_cashback_category_alias(raw: str) -> str | None:
+    """Resolve user-supplied Vietnamese/English cashback category alias to category key."""
+    norm = _normalize_text(raw or "")
+    cleaned = re.sub(r"[\s_\-&]+", " ", norm).strip()
+    if not cleaned:
+        return None
+    return _CASHBACK_CATEGORY_ALIASES.get(cleaned)
 
 
 def is_excluded_merchant(merchant_raw: str) -> bool:
@@ -143,6 +195,7 @@ def calculate_cashback_summary(
     transactions: list[dict[str, Any]],
     *,
     apply_caps: bool = True,
+    category_limits: dict[str, int] | None = None,
 ) -> CashbackSummary:
     """Compute VPBank Z JCB cashback breakdown across a list of transactions."""
     purchases: dict[str, int] = {k: 0 for k in VPBANK_Z_JCB_RULES}
@@ -175,14 +228,34 @@ def calculate_cashback_summary(
 
     by_category: dict[str, CategoryCashback] = {}
     sum_cat_cashback = 0
+    total_eligible_spend = 0
     for cat_key, rule in VPBANK_Z_JCB_RULES.items():
         eligible_spend = max(0, purchases[cat_key] - refunds[cat_key])
+        total_eligible_spend += eligible_spend
         raw_cb = _round_rate_vnd(eligible_spend, rule.rate_pct)
         capped_cb = min(raw_cb, rule.cap_vnd) if apply_caps else raw_cb
         remaining_cap = max(0, rule.cap_vnd - min(raw_cb, rule.cap_vnd))
         remaining_spend = (
             math.ceil(remaining_cap * 100 / rule.rate_pct) if remaining_cap > 0 else 0
         )
+        cashback_spend_cap = rule.spend_cap_vnd
+        override = category_limits.get(cat_key) if category_limits else None
+        spend_limit = override if (override is not None and override > 0) else cashback_spend_cap
+        spend_limit_pct = int(round((eligible_spend / spend_limit) * 100)) if spend_limit > 0 else 0
+        over_spend_limit = max(0, eligible_spend - spend_limit)
+        remaining_spend_limit = max(0, spend_limit - eligible_spend)
+        if over_spend_limit > 0:
+            limit_status = "exceeded"
+        elif eligible_spend >= spend_limit or (
+            spend_limit == cashback_spend_cap and remaining_cap == 0 and capped_cb > 0
+        ):
+            limit_status = "reached"
+            remaining_spend_limit = 0
+        elif spend_limit > 0 and eligible_spend * 100 >= spend_limit * CATEGORY_LIMIT_WARNING_PCT:
+            limit_status = "warning"
+        else:
+            limit_status = "ok"
+
         by_category[cat_key] = CategoryCashback(
             category_key=cat_key,
             rate_pct=rule.rate_pct,
@@ -193,11 +266,20 @@ def calculate_cashback_summary(
             capped_cashback_vnd=capped_cb,
             remaining_cap_vnd=remaining_cap,
             remaining_spend_to_cap_vnd=remaining_spend,
+            cashback_spend_cap_vnd=cashback_spend_cap,
+            spend_limit_vnd=spend_limit,
+            spend_limit_pct=spend_limit_pct,
+            remaining_spend_limit_vnd=remaining_spend_limit,
+            over_spend_limit_vnd=over_spend_limit,
+            limit_status=limit_status,
         )
         sum_cat_cashback += capped_cb
 
     total_cashback = min(sum_cat_cashback, TOTAL_CYCLE_CAP_VND) if apply_caps else sum_cat_cashback
     total_remaining_cap = max(0, TOTAL_CYCLE_CAP_VND - min(sum_cat_cashback, TOTAL_CYCLE_CAP_VND))
+    total_remaining_spend = (
+        math.ceil(total_remaining_cap * 100 / 15) if total_remaining_cap > 0 else 0
+    )
 
     return CashbackSummary(
         by_category=by_category,
@@ -208,6 +290,9 @@ def calculate_cashback_summary(
         excluded_tx_count=excluded_tx_count,
         excluded_spend_vnd=excluded_spend_vnd,
         reached_redeem_min=total_cashback >= REDEEM_MINIMUM_VND,
+        total_eligible_spend_vnd=total_eligible_spend,
+        total_spend_cap_vnd=TOTAL_CYCLE_SPEND_CAP_VND,
+        total_remaining_spend_to_cap_vnd=total_remaining_spend,
     )
 
 

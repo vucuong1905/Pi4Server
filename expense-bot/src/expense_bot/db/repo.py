@@ -470,6 +470,13 @@ class ExpenseRepository:
         )
         await self._conn.commit()
 
+    async def delete_setting(self, key: str) -> None:
+        await self._conn.execute(
+            "DELETE FROM app_settings WHERE key = ?",
+            (key,),
+        )
+        await self._conn.commit()
+
     async def get_stats(self) -> dict[str, int]:
         stats: dict[str, int] = {}
         queries = {

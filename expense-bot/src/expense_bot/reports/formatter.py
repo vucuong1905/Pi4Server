@@ -11,7 +11,9 @@ from typing import Any
 
 from expense_bot.cashback import (
     REDEEM_MINIMUM_VND,
+    TOTAL_CYCLE_CAP_VND,
     CashbackSummary,
+    CategoryCashback,
     TxCashbackEstimate,
 )
 from expense_bot.categories import format_category, get_category
@@ -140,6 +142,39 @@ def _esc(value: Any) -> str:
     return html.escape(str(value or ""))
 
 
+def format_category_limit_line(cb: CategoryCashback) -> str:
+    """Format a single HTML-safe status line for a cashback category's spend limit."""
+    cat_label = _esc(get_category(cb.category_key).display)
+    spend = format_vnd(cb.eligible_spend_vnd)
+    limit = format_vnd(cb.spend_limit_vnd)
+    if cb.limit_status == "exceeded":
+        cap_note = (
+            f" — đủ trần hoàn {format_vnd(cb.cap_vnd)}, phần vượt 0%"
+            if cb.remaining_cap_vnd == 0
+            else ""
+        )
+        return (
+            f"🚨 <b>Vượt hạn mức {cat_label}:</b> <b>{spend}</b> / {limit} "
+            f"({cb.spend_limit_pct}%, vượt {format_vnd(cb.over_spend_limit_vnd)}{cap_note})"
+        )
+    if cb.limit_status == "reached":
+        cap_note = (
+            f" — đủ trần hoàn {format_vnd(cb.cap_vnd)}, chi thêm 0%"
+            if cb.remaining_cap_vnd == 0
+            else " — đạt hạn mức đã đặt"
+        )
+        return f"🛑 <b>Chạm hạn mức {cat_label}:</b> <b>{spend}</b> / {limit} (100%{cap_note})"
+    if cb.limit_status == "warning":
+        return (
+            f"⚠️ <b>Sắp chạm hạn mức {cat_label}:</b> <b>{spend}</b> / {limit} "
+            f"({cb.spend_limit_pct}%, chỉ còn {format_vnd(cb.remaining_spend_limit_vnd)})"
+        )
+    return (
+        f"🎯 Hạn mức {cat_label}: <b>{spend}</b> / {limit} "
+        f"({cb.spend_limit_pct}%, còn {format_vnd(cb.remaining_spend_limit_vnd)})"
+    )
+
+
 def format_instant_alert(
     tx: dict[str, Any],
     *,
@@ -157,7 +192,8 @@ def format_instant_alert(
     header = _tx_header(tx_type)
     card_tag = _esc(_format_card_tag(tx))
     merchant = _esc(tx.get("merchant_clean") or tx.get("merchant_raw") or "Không rõ")
-    cat_label = _esc(format_category(str(tx.get("category") or "khac")))
+    cat_key = str(tx.get("category") or "khac")
+    cat_label = _esc(format_category(cat_key))
     amount_text = _esc(format_tx_amount(tx))
     sign_prefix = "+" if tx_type in ("refund", "card_payment") else "-"
     time_text = _esc(_format_tx_time(str(tx.get("tx_time") or "")))
@@ -198,6 +234,20 @@ def format_instant_alert(
                 f"/ {format_vnd(cycle_cashback.total_cap_vnd)}"
             )
         lines.append(cb_line)
+
+    if (
+        cycle_cashback is not None
+        and tx_type in ("purchase", "refund")
+        and not tx.get("is_manual")
+        and cat_key in cycle_cashback.by_category
+    ):
+        cat_cb = cycle_cashback.by_category[cat_key]
+        lines.append(format_category_limit_line(cat_cb))
+        if cycle_cashback.total_remaining_cap_vnd == 0 and cat_cb.limit_status in ("ok", "warning"):
+            lines.append(
+                f"🛑 <i>Tổng hoàn tiền kỳ đã chạm trần {format_vnd(TOTAL_CYCLE_CAP_VND)} — "
+                "chi thêm kỳ này được 0%.</i>"
+            )
 
     cycle_line = f"Hôm nay: <b>{format_vnd(today_net)}</b> | Kỳ sao kê: <b>{format_vnd(cycle_net)}</b>"
     if budget_vnd > 0:
@@ -346,6 +396,25 @@ def format_period_report(
             lines.append(
                 f"• {_esc(cat_info.display)}: <b>{format_vnd(totals.net_vnd)}</b>{pct_str}{cb_suffix}"
             )
+            if cashback is not None and show_cashback_caps and cat_key in cashback.by_category:
+                cb = cashback.by_category[cat_key]
+                if cb.limit_status == "exceeded":
+                    lim_icon = "🚨"
+                    lim_tail = f", vượt {format_vnd(cb.over_spend_limit_vnd)}"
+                elif cb.limit_status == "reached":
+                    lim_icon = "🛑"
+                    lim_tail = ", đạt trần"
+                elif cb.limit_status == "warning":
+                    lim_icon = "⚠️"
+                    lim_tail = f", còn {format_vnd(cb.remaining_spend_limit_vnd)}"
+                else:
+                    lim_icon = "🎯"
+                    lim_tail = f", còn {format_vnd(cb.remaining_spend_limit_vnd)}"
+                lines.append(
+                    f"  └ {lim_icon} Hạn mức hoàn tiền: "
+                    f"{format_vnd(cb.eligible_spend_vnd)} / {format_vnd(cb.spend_limit_vnd)} "
+                    f"({cb.spend_limit_pct}%{lim_tail})"
+                )
 
     active_txs = [t for t in transactions if t.get("tx_type") != "ignored"]
     if active_txs:
@@ -381,6 +450,10 @@ def format_period_report(
         lines.append("")
         lines.append("🎁 <b>Hoàn tiền dự kiến (VPBank Z JCB):</b>")
         lines.append(
+            f"• Tổng chi 3 nhóm hoàn tiền: <b>{format_vnd(cashback.total_eligible_spend_vnd)}</b> "
+            f"/ {format_vnd(cashback.total_spend_cap_vnd)}"
+        )
+        lines.append(
             f"• Tổng theo danh mục: {format_vnd(cashback.sum_category_cashback_vnd)}"
         )
         lines.append(
@@ -411,6 +484,94 @@ def format_period_report(
     return "\n".join(lines)
 
 
+def format_cashback_limits_compact(cashback: CashbackSummary) -> str:
+    """Format compact progress block for the 3 cashback category spend limits."""
+    lines = ["🎯 <b>Hạn mức 3 nhóm hoàn 15% (kỳ này):</b>"]
+    for cat_key, cb in cashback.by_category.items():
+        cat_label = _esc(get_category(cat_key).display)
+        spend = format_vnd(cb.eligible_spend_vnd)
+        limit = format_vnd(cb.spend_limit_vnd)
+        if cb.limit_status == "exceeded":
+            tail = f"🚨 vượt {format_vnd(cb.over_spend_limit_vnd)}"
+        elif cb.limit_status == "reached":
+            tail = "🛑 đạt trần"
+        elif cb.limit_status == "warning":
+            tail = f"⚠️ còn {format_vnd(cb.remaining_spend_limit_vnd)}"
+        else:
+            tail = f"còn {format_vnd(cb.remaining_spend_limit_vnd)}"
+        lines.append(f"• {cat_label}: <b>{spend}</b> / {limit} ({cb.spend_limit_pct}%, {tail})")
+    if cashback.total_remaining_cap_vnd == 0:
+        lines.append(
+            f"🛑 Tổng hoàn tiền kỳ đã chạm trần {format_vnd(cashback.total_cap_vnd)}!"
+        )
+    return "\n".join(lines)
+
+
+def format_budget_report(
+    total_budget_vnd: int,
+    cycle_net: int,
+    cashback: CashbackSummary,
+    *,
+    cycle_start: date,
+    cycle_end: date,
+) -> str:
+    """Format /budget overview with total cycle budget and 3 cashback category spend limits."""
+    lines = [
+        "💰 <b>HẠN MỨC CHI TIÊU KỲ SAO KÊ</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"📅 Chu kỳ: <b>{cycle_start.strftime('%d/%m')}–{cycle_end.strftime('%d/%m/%Y')}</b>",
+        "",
+    ]
+    if total_budget_vnd > 0:
+        pct = int(round((cycle_net / total_budget_vnd) * 100))
+        bar = progress_bar(cycle_net, total_budget_vnd)
+        lines.append(
+            f"📊 <b>Tổng kỳ sao kê:</b> <b>{format_vnd(cycle_net)}</b> / "
+            f"{format_vnd(total_budget_vnd)} ({pct}%)\n"
+            f"<code>{bar}</code>"
+        )
+    else:
+        lines.append(f"📊 <b>Tổng kỳ sao kê:</b> <b>{format_vnd(cycle_net)}</b> (chưa đặt trần tổng)")
+
+    lines.append("")
+    lines.append("🎯 <b>Hạn mức 3 nhóm hoàn 15% (VPBank Z JCB):</b>")
+    for cat_key, cb in cashback.by_category.items():
+        cat_label = _esc(get_category(cat_key).display)
+        custom_note = (
+            f" <i>(tùy chỉnh; trần 500k = {format_vnd(cb.cashback_spend_cap_vnd)})</i>"
+            if cb.spend_limit_vnd != cb.cashback_spend_cap_vnd
+            else " <i>(mặc định đủ 500k hoàn)</i>"
+        )
+        bar = progress_bar(cb.eligible_spend_vnd, cb.spend_limit_vnd)
+        lines.append(f"• <b>{cat_label}</b>{custom_note}")
+        lines.append(
+            f"  <b>{format_vnd(cb.eligible_spend_vnd)}</b> / {format_vnd(cb.spend_limit_vnd)} "
+            f"({cb.spend_limit_pct}%)"
+        )
+        if cb.limit_status == "exceeded":
+            tail = f"🚨 Vượt {format_vnd(cb.over_spend_limit_vnd)}"
+        elif cb.limit_status == "reached":
+            tail = "🛑 Đã chạm hạn mức"
+        elif cb.limit_status == "warning":
+            tail = f"⚠️ Sắp chạm, còn {format_vnd(cb.remaining_spend_limit_vnd)}"
+        else:
+            tail = f"Còn {format_vnd(cb.remaining_spend_limit_vnd)}"
+        lines.append(f"  <code>{bar}</code> {tail}")
+
+    lines.append("")
+    lines.append(
+        f"💡 <i>Lưu ý: Tổng hoàn tiền cả kỳ tối đa {format_vnd(cashback.total_cap_vnd)} "
+        f"(tương đương ~{format_vnd(cashback.total_spend_cap_vnd)} chi ở 2 nhóm full).</i>"
+    )
+    lines.append("")
+    lines.append("<b>Cách chỉnh hạn mức:</b>")
+    lines.append("• <code>/budget 15tr</code> — Đổi hạn mức tổng kỳ sao kê")
+    lines.append("• <code>/budget an_uong 2.5tr</code> — Đổi riêng 1 nhóm (<code>an_uong</code>, <code>di_chuyen</code>, <code>giai_tri</code>)")
+    lines.append("• <code>/budget an_uong reset</code> — Đưa 1 nhóm về mặc định 3.333.334đ")
+    lines.append("• <code>/budget reset</code> — Đưa cả 3 nhóm về mặc định 3.333.334đ")
+    return "\n".join(lines)
+
+
 def format_cashback_report(
     cashback: CashbackSummary,
     *,
@@ -433,24 +594,48 @@ def format_cashback_report(
 
     for cat_key, cb in cashback.by_category.items():
         cat_info = get_category(cat_key)
+        custom_note = (
+            f" <i>(tùy chỉnh; trần 500k = {format_vnd(cb.cashback_spend_cap_vnd)})</i>"
+            if cb.spend_limit_vnd != cb.cashback_spend_cap_vnd
+            else ""
+        )
+        cat_bar = progress_bar(cb.eligible_spend_vnd, cb.spend_limit_vnd)
         lines.append(
             f"• <b>{_esc(cat_info.display)}</b> ({cb.rate_pct}% — tối đa {format_vnd(cb.cap_vnd)})"
         )
         lines.append(
-            f"  Chi tiêu hợp lệ: <b>{format_vnd(cb.eligible_spend_vnd)}</b> "
-            f"→ Hoàn: <b>{format_vnd(cb.capped_cashback_vnd)}</b> / {format_vnd(cb.cap_vnd)}"
+            f"  Hạn mức chi: <b>{format_vnd(cb.eligible_spend_vnd)}</b> / "
+            f"{format_vnd(cb.spend_limit_vnd)} ({cb.spend_limit_pct}%){custom_note}"
         )
-        if cb.remaining_cap_vnd == 0 and cb.capped_cashback_vnd > 0:
-            raw_note = (
-                f" (tính theo tỷ lệ: {format_vnd(cb.raw_cashback_vnd)})"
-                if cb.raw_cashback_vnd > cb.capped_cashback_vnd
+        lines.append(f"  <code>{cat_bar}</code>")
+        lines.append(
+            f"  Hoàn dự kiến: <b>{format_vnd(cb.capped_cashback_vnd)}</b> / {format_vnd(cb.cap_vnd)}"
+        )
+        if cb.limit_status == "exceeded":
+            cap_note = (
+                f" — đã đủ trần {format_vnd(cb.cap_vnd)}, phần vượt 0%"
+                if cb.remaining_cap_vnd == 0
                 else ""
             )
-            lines.append(f"  ✅ Đạt trần danh mục!{raw_note}")
+            lines.append(
+                f"  🚨 Vượt hạn mức {format_vnd(cb.over_spend_limit_vnd)}{cap_note}"
+            )
+        elif cb.limit_status == "reached":
+            if cb.remaining_cap_vnd == 0 and cb.capped_cashback_vnd > 0:
+                lines.append("  🛑 Đạt trần danh mục! (chi thêm được 0%)")
+            else:
+                lines.append(
+                    f"  🛑 Đạt hạn mức đã đặt! (còn hoàn được {format_vnd(cb.remaining_cap_vnd)} nếu tăng hạn mức)"
+                )
+        elif cb.limit_status == "warning":
+            lines.append(
+                f"  ⚠️ Sắp chạm hạn mức! Còn {format_vnd(cb.remaining_spend_limit_vnd)} "
+                f"(hoàn thêm tối đa {format_vnd(cb.remaining_cap_vnd)})"
+            )
         else:
             lines.append(
                 f"  Còn hoàn được: {format_vnd(cb.remaining_cap_vnd)} "
-                f"(cần chi thêm ~{format_vnd(cb.remaining_spend_to_cap_vnd)})"
+                f"(còn chi được ~{format_vnd(cb.remaining_spend_limit_vnd)} trong hạn mức)"
             )
         if cb.excluded_spend_vnd > 0:
             lines.append(
@@ -459,6 +644,19 @@ def format_cashback_report(
         lines.append("")
 
     bar = progress_bar(cashback.total_cashback_vnd, cashback.total_cap_vnd)
+    lines.append(
+        f"🎯 Tổng chi 3 nhóm hoàn tiền: <b>{format_vnd(cashback.total_eligible_spend_vnd)}</b> "
+        f"/ {format_vnd(cashback.total_spend_cap_vnd)}"
+    )
+    if cashback.total_remaining_cap_vnd == 0:
+        lines.append(
+            f"  🛑 Đã chạm trần hoàn tiền cả kỳ ({format_vnd(cashback.total_cap_vnd)}) — chi thêm được 0%."
+        )
+    else:
+        lines.append(
+            f"  <i>Còn chi tối đa ~{format_vnd(cashback.total_remaining_spend_to_cap_vnd)} "
+            f"ở các nhóm chưa đầy để nhận đủ {format_vnd(cashback.total_cap_vnd)}.</i>"
+        )
     lines.append(f"🧮 Tổng theo danh mục: {format_vnd(cashback.sum_category_cashback_vnd)}")
     lines.append(
         f"💰 Dự kiến nhận sau trần kỳ: <b>{format_vnd(cashback.total_cashback_vnd)}</b> "

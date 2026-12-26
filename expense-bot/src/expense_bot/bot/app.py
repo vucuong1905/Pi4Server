@@ -40,7 +40,12 @@ from expense_bot.bot.handlers import (
     handle_text_reply,
 )
 from expense_bot.bot.keyboards import tx_action_keyboard
-from expense_bot.cashback import calculate_cashback_summary, estimate_tx_cashback
+from expense_bot.cashback import (
+    DEFAULT_CATEGORY_SPEND_LIMITS_VND,
+    VPBANK_Z_JCB_RULES,
+    calculate_cashback_summary,
+    estimate_tx_cashback,
+)
 from expense_bot.config import Settings
 from expense_bot.db.database import Database
 from expense_bot.db.repo import ExpenseRepository, compute_billing_cycle
@@ -49,6 +54,7 @@ from expense_bot.parser.llm_client import GeminiLLMClient, LLMClient
 from expense_bot.parser.pipeline import ExpensePipeline
 from expense_bot.reports.formatter import (
     format_backfill_summary,
+    format_cashback_limits_compact,
     format_instant_alert,
     format_period_report,
     format_vnd,
@@ -130,6 +136,39 @@ class BotRuntime:
         except ValueError:
             return self.settings.default_monthly_budget_vnd
 
+    async def get_category_budgets(self) -> dict[str, int]:
+        """Return per-category spend limits for cashback groups (default: 3,333,334đ)."""
+        limits = dict(DEFAULT_CATEGORY_SPEND_LIMITS_VND)
+        for cat_key in VPBANK_Z_JCB_RULES:
+            raw = await self.repo.get_setting(f"cat_budget_{cat_key}")
+            if raw is None:
+                continue
+            try:
+                val = int(raw)
+            except ValueError:
+                continue
+            if val > 0:
+                limits[cat_key] = val
+        return limits
+
+    async def set_category_budget(self, cat_key: str, amount_vnd: int) -> None:
+        """Persist a custom positive spend limit for a cashback category."""
+        if cat_key not in VPBANK_Z_JCB_RULES:
+            raise ValueError(f"Danh mục hoàn tiền không hợp lệ: {cat_key!r}")
+        if amount_vnd <= 0:
+            raise ValueError("Hạn mức danh mục phải lớn hơn 0.")
+        await self.repo.set_setting(f"cat_budget_{cat_key}", str(int(amount_vnd)))
+
+    async def reset_category_budgets(self, cat_key: str | None = None) -> None:
+        """Delete custom limit override(s), reverting to default 500k cashback cap spend."""
+        if cat_key is not None:
+            if cat_key not in VPBANK_Z_JCB_RULES:
+                raise ValueError(f"Danh mục hoàn tiền không hợp lệ: {cat_key!r}")
+            await self.repo.delete_setting(f"cat_budget_{cat_key}")
+            return
+        for key in VPBANK_Z_JCB_RULES:
+            await self.repo.delete_setting(f"cat_budget_{key}")
+
     async def get_current_cycle(self, ref_date: date | None = None) -> tuple[date, date]:
         today = ref_date or datetime.now(self.tz).date()
         return compute_billing_cycle(today, await self.get_statement_day())
@@ -208,7 +247,8 @@ class BotRuntime:
         c_start, c_end = self.date_range_iso(cycle_start, cycle_end)
         cycle_txs = await self.repo.get_transactions_in_range(c_start, c_end)
         cycle_summary = await self.repo.get_summary_in_range(c_start, c_end)
-        cycle_cashback = calculate_cashback_summary(cycle_txs)
+        category_limits = await self.get_category_budgets()
+        cycle_cashback = calculate_cashback_summary(cycle_txs, category_limits=category_limits)
         tx_cashback = estimate_tx_cashback(tx, cycle_txs)
         budget = await self.get_budget_vnd()
         return format_instant_alert(
@@ -234,12 +274,15 @@ class BotRuntime:
         start_iso, end_iso = self.date_range_iso(today, today)
         txs = await self.repo.get_transactions_in_range(start_iso, end_iso, spender=spender)
         summary = await self.repo.get_summary_in_range(start_iso, end_iso, spender=spender)
-        daily_cashback = calculate_cashback_summary(txs, apply_caps=False)
+        category_limits = await self.get_category_budgets()
+        daily_cashback = calculate_cashback_summary(
+            txs, apply_caps=False, category_limits=category_limits
+        )
         cycle_start, cycle_end = await self.get_current_cycle(today)
         c_start, c_end = self.date_range_iso(cycle_start, cycle_end)
         cycle_txs = await self.repo.get_transactions_in_range(c_start, c_end)
         cycle_summary = await self.repo.get_summary_in_range(c_start, c_end)
-        cycle_cashback = calculate_cashback_summary(cycle_txs)
+        cycle_cashback = calculate_cashback_summary(cycle_txs, category_limits=category_limits)
         budget = await self.get_budget_vnd()
         failed = len(await self.repo.get_failed_emails(limit=50))
         title = f"BÁO CÁO CHI TIÊU — {today.strftime('%d/%m/%Y')}"
@@ -274,6 +317,7 @@ class BotRuntime:
                     f"<b>{format_vnd(cycle_cashback.total_cashback_vnd)}</b> / "
                     f"{format_vnd(cycle_cashback.total_cap_vnd)} (/cashback)"
                 )
+            report += "\n\n" + format_cashback_limits_compact(cycle_cashback)
         return report
 
     def schedule_push_sync(self) -> None:
